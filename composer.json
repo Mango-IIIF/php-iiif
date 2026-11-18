@@ -1,0 +1,48 @@
+{
+    "name": "pcw/iiif-presentation",
+    "description": "Build valid IIIF Presentation API 3.0 manifests, collections and annotations in PHP, with optional config-driven mapping from Drupal entity arrays.",
+    "version": "0.0.1",
+    "type": "library",
+    "license": "MIT",
+    "keywords": ["iiif", "presentation-api", "manifest", "web-annotation", "annotation", "content-search", "drupal"],
+    "require": {
+        "php": ">=8.3",
+        "ext-dom": "*",
+        "ext-json": "*",
+        "ext-mbstring": "*"
+    },
+    "require-dev": {
+        "friendsofphp/php-cs-fixer": "^3.64",
+        "phpstan/phpstan": "^2.0",
+        "phpunit/phpunit": "^11.4"
+    },
+    "autoload": {
+        "psr-4": {
+            "Pcw\\Iiif\\Presentation\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Pcw\\Iiif\\Presentation\\Tests\\": "tests/"
+        }
+    },
+    "scripts": {
+        "test": "phpunit",
+        "stan": "phpstan analyse --no-progress",
+        "stan:required-args": "@php bin/check-required-args.php",
+        "cs": "php-cs-fixer fix --dry-run --diff",
+        "cs:fix": "php-cs-fixer fix",
+        "fetch-cookbook": "@php bin/fetch-cookbook.php",
+        "cookbook-data": "@php bin/generate-cookbook-data.php",
+        "check": [
+            "@cs",
+            "@stan",
+            "@stan:required-args",
+            "@test"
+        ]
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "minimum-stability": "stable"
+}

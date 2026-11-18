@@ -1,0 +1,580 @@
+# pcw/iiif-presentation — API reference
+
+> **Status: design draft.** This lists the classes and methods we *plan* to support (see [PLAN.md](PLAN.md)). Nothing is implemented yet, and names may change during implementation. Worked examples are in [USAGE.md](USAGE.md).
+
+All classes live under `Pcw\Iiif\Presentation\`. The **Phase** shown for each section is the delivery phase from PLAN.md §6.
+
+## Contents
+
+1. [Conventions](#1-conventions)
+2. [Common resource methods](#2-common-resource-methods)
+3. [Resources](#3-resources): Collection, Manifest, Canvas, Range, AnnotationPage, AnnotationCollection, Annotation, ManifestReference, RawResource, Agent
+4. [Content resources](#4-content-resources): Image, Sound, Video, Text, Dataset, Model3d, Choice
+5. [Services](#5-services)
+6. [Annotation building blocks](#6-annotation-building-blocks): Motivation, TextualBody, SpecificResource, selectors
+7. [Values](#7-values)
+8. [Enums](#8-enums)
+9. [Serialisation](#9-serialisation)
+10. [Validation](#10-validation)
+11. [Content Search](#11-content-search)
+12. [Mapping (Drupal entity arrays)](#12-mapping-drupal-entity-arrays)
+13. [Exceptions](#13-exceptions)
+
+---
+
+## 1. Conventions
+
+These apply to every model class, so the tables below don't repeat them.
+
+| Pattern | Meaning |
+|---|---|
+| `X::create($id, …)` | Static constructor. Only the `id` (where one exists) is needed. Other required properties can be set later and are checked by the validator. |
+| `setX($value): static` | Sets a single-valued property. **Passing `null` unsets it.** |
+| `getX(): ?T` | Returns a single-valued property, or `null`. |
+| `addX($value): static` | Appends to a list property. |
+| `getXs(): list<T>` | Returns a list property (e.g. `addHomepage()` → `getHomepages()`). Always an array. |
+| `clearXs(): static` | Empties a list property. |
+| Return `static` | Every mutator returns the same object, so you can chain calls or write them as separate statements. |
+| URIs | Typed as `string`. They must be absolute `http(s)` URIs; the validator reports anything else. |
+| Language maps | Methods typed `LanguageMap` also accept a plain `string`, which is converted with `LanguageMap::none()`, or an `array<lang, string>`, which is converted with `LanguageMap::from()`. |
+
+---
+
+## 2. Common resource methods
+
+`Model\Resource` is the abstract base of Collection, Manifest, Canvas, Range, AnnotationPage, AnnotationCollection, Annotation and the content resources. **Phase 1**
+
+| Method | Spec property | Notes |
+|---|---|---|
+| `setId(string $id)` / `getId()` | `id` | |
+| `getType(): string` | `type` | Fixed per class. |
+| `setLabel(?LanguageMap $label)` | `label` | |
+| `setSummary(?LanguageMap $summary)` | `summary` | HTML subset allowed. |
+| `addMetadata(MetadataEntry $entry)` | `metadata` | Order is kept. |
+| `setRequiredStatement(?RequiredStatement $s)` | `requiredStatement` | **Only one** per resource. |
+| `setRights(Rights\|string\|null $rights)` | `rights` | A string is validated with `Rights::uri()`. |
+| `addProvider(Agent $agent)` | `provider` | |
+| `addThumbnail(ContentResource $thumb)` | `thumbnail` | Usually an `Image`. |
+| `addHomepage(string $url, ?LanguageMap $label = null, ?string $language = null, string $format = 'text/html')` | `homepage` | |
+| `addSeeAlso(string $url, ?string $format = null, ?string $profile = null, ?LanguageMap $label = null, ?string $type = null, ?string $language = null)` | `seeAlso` | Type defaults to `Text` for `text/html` and `Dataset` otherwise. |
+| `addRendering(string $url, LanguageMap $label, string $format, string $type = 'Text', ?string $language = null, ?string $profile = null)` | `rendering` | e.g. a PDF download, a plain-text transcript (cookbook recipe 0017), or ALTO OCR with profile `http://www.loc.gov/standards/alto/` (recipe 0068). Add one per language for transcripts in several languages. |
+| `addService(Service $service)` | `service` | |
+| `addPartOf(string $id, string $type, ?LanguageMap $label = null)` | `partOf` | |
+| `addBehavior(Behavior $behavior)` | `behavior` | |
+| `addAnnotationPage(AnnotationPage\|RawResource $page)` | `annotations` | Embedded or referenced, chosen at serialise time. |
+| `setExtra(string $property, mixed $value)` | *(any)* | Escape hatch for properties and extensions the library doesn't model. Written out unchanged. |
+
+### Which resources support which properties
+
+✓ = allowed by the v3 spec; the validator warns about properties set on resources that don't allow them.
+
+| Method | Collection | Manifest | Canvas | Range | AnnotationPage | AnnotationCollection | Annotation | Content |
+|---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
+| `setLabel` | ✓ req | ✓ req | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `setSummary`, `addMetadata`, `setRequiredStatement`, `setRights`, `addProvider` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `addThumbnail`, `addHomepage`, `addSeeAlso`, `addRendering`, `addService`, `addPartOf` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `addBehavior` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
+| `addAnnotationPage` | ✓ | ✓ | ✓ | ✓ | — | — | — | ✓ |
+| `setNavDate`, `setNavPlace` | ✓ | ✓ | ✓ | ✓ | — | — | — | — |
+| `setViewingDirection` | ✓ | ✓ | — | ✓ | — | — | — | — |
+| `setPlaceholderCanvas`, `setAccompanyingCanvas` | ✓ | ✓ | ✓ | ✓ | — | — | — | — |
+
+---
+
+## 3. Resources
+
+### 3.1 `Model\Collection` — done
+
+| Method | Spec property | Notes |
+|---|---|---|
+| `static create(string $id, ?LanguageMap $label = null): Collection` | | |
+| `addItem(Manifest\|Collection\|ManifestReference $item)` | `items` | Always written in reduced form: `id`, `type`, `label`, `thumbnail`, `navDate`, `navPlace`. Cookbook recipes 0030, 0032, 0068, 0230 and 0318. |
+| `getItems(): list<…>` | | |
+| `setNavDate(?NavDate $d)` | `navDate` | |
+| `setNavPlace(?NavPlace $p)` | `navPlace` | Adds the navPlace context. |
+| `setViewingDirection(?ViewingDirection $v)` | `viewingDirection` | |
+| `setPlaceholderCanvas(?Canvas $c)` / `setAccompanyingCanvas(?Canvas $c)` | | |
+| `addTopLevelService(Service $s)` | `services` | Top-level only. |
+
+### 3.2 `Model\Manifest` — Phase 1
+
+| Method | Spec property | Notes |
+|---|---|---|
+| `static create(string $id, ?LanguageMap $label = null): Manifest` | | |
+| `addItem(Canvas $canvas)` | `items` | |
+| `getItems(): list<Canvas>` | | |
+| `canvas(string $id): ?Canvas` | | Finds a canvas by ID. |
+| `removeItem(string $canvasId)` | | |
+| `addTableOfContents(LanguageMap $label, ?string $base = null): Range` | `structures` | Adds and **returns** a numbered top Range, `{base}/1` (`$base` defaults to `{manifest}/range`). Build chapters on it with `Range::addChapter()`. Several tables of contents with the same base share one numbering. Cookbook recipe 0026. |
+| `addStructure(Range $range)` / `getStructures()` / `clearStructures()` | `structures` | Any top-level Range. |
+| `range(string $id): ?Range` | | Finds a Range at any depth. |
+| `setStart(Canvas\|SpecificResource\|string\|null $start)` | `start` | A Canvas, or a SpecificResource for a point within one, e.g. with `PointSelector::t(120.5)` to start playback part way through (cookbook recipe 0015). `getStart()` returns the Canvas id or the SpecificResource. |
+| `setNavDate(?NavDate $d)` | `navDate` | |
+| `setNavPlace(?NavPlace $p)` | `navPlace` | Adds the navPlace context. |
+| `setViewingDirection(?ViewingDirection $v)` | `viewingDirection` | |
+| `setPlaceholderCanvas(?Canvas $c)` / `setAccompanyingCanvas(?Canvas $c)` | | |
+| `addTopLevelService(Service $s)` | `services` | Shared service descriptions. |
+| `setSearchService(?string $url, ?string $autocompleteUrl = null)` | `service` | Adds or replaces a `SearchService2`, with a nested `AutoCompleteService2` if a URL is given. `null` removes search. |
+| `getSearchService(): ?SearchService2` | | |
+
+### 3.3 `Model\Canvas` — Phase 1
+
+| Method | Spec property | Notes |
+|---|---|---|
+| `static create(string $id, ?int $width = null, ?int $height = null, ?float $duration = null): Canvas` | | Width and height must be given together. |
+| `static forContent(string $id, (ContentResource&Spatial)\|(ContentResource&Temporal)\|Choice $content): Canvas` | | Copies width, height and duration from the content and paints it. Content without a size (`Text`, `UnsizedImage`) is rejected at type level; for a PDF, use `create()` with explicit dimensions and then `paint()`. |
+| `setWidth(?int)` / `setHeight(?int)` / `setDimensions(int $w, int $h)` | `width`, `height` | |
+| `setDuration(?float $seconds)` | `duration` | |
+| `paint(Body $content, ?string $annotationId = null, ?string $pageId = null, ?string $target = null)` | `items` | Creates the painting AnnotationPage and Annotation. Content is usually a content resource or `Choice`; a `TextualBody` paints text (cookbook recipe 0561) and a `SpecificResource` paints part of an image (recipe 0299). IDs default to `{canvas}/page/painting` and `{canvas}/annotation/painting` (`…/painting-2` for further content). The target defaults to the whole canvas. `$pageId` is only used when the first painting page is created. |
+| `paintedContent(): ?Body` | | The first painted body. |
+| `addPaintingAnnotation(Annotation $a)` | `items` | Full control instead of `paint()`. |
+| `getItems(): list<AnnotationPage>` | | Painting pages. |
+| `addSupplement(Annotation $a, ?string $pageId = null)` | `annotations` | Adds the annotation to the Canvas's supplementing page, `{canvas}/page/supplementing` by default (created on first use). |
+| `addTranscript(Text\|list<Text> $files, ?string $annotationId = null, ?string $pageId = null)` | `annotations` | Timed captions or a transcript (WebVTT) as a `supplementing` annotation on the whole Canvas. One file is the body; several (one per language) become a `Choice` so viewers can offer a language menu. Give each file a language and a label. The ID defaults to `{canvas}/annotation/transcript` (`…/transcript-2` for further calls). Cookbook recipes 0219 and 0074. |
+| `supplementingAnnotations(): list<Annotation>` | | |
+| `setAccompanyingImage(?Image $image, ?LanguageMap $label = null)` | `accompanyingCanvas` | Builds an image Canvas `{id}/accompanying`, sized to the image, and paints the image on it. A cover shown **during** audio playback (cookbook recipe 0014). `null` removes it. |
+| `setPlaceholderImage(?Image $image, ?LanguageMap $label = null)` | `placeholderCanvas` | Builds an image Canvas `{id}/placeholder`. A cover or poster shown **before** playback (cookbook recipe 0013). `null` removes it. |
+| `setAccompanyingCanvas(?Canvas $c)` / `setPlaceholderCanvas(?Canvas $c)` | | Full control. The given Canvas must not have its own placeholder or accompanying canvas (validated). |
+| `setNavDate`, `setNavPlace`, `setPlaceholderCanvas`, `setAccompanyingCanvas` | | As for Manifest. |
+| `reference(): array` | | `{id, type}`, for use as a target or `start`. |
+
+### 3.4 `Model\Range` — done (A/V tables of contents); `start`, `supplementary` and the navigation properties in Phase 3
+
+| Method | Spec property | Notes |
+|---|---|---|
+| `static create(string $id, ?LanguageMap $label = null): Range` | | A Range with your own ID. |
+| `static numbered(IdSequence\|string $ids, ?LanguageMap $label = null): Range` | | Takes the next ID from the sequence (`{base}/1` for a new one). `Manifest::addTableOfContents()` calls this. |
+| `addChapter(LanguageMap $label, Canvas\|string\|null $canvas = null, ?float $start = null, ?float $end = null): Range` | `items` | Adds a sub-range with the next number from this Range's sequence and **returns the new chapter**, so you can nest further chapters in it. With a Canvas, the chapter points at it, or at `$start`–`$end` seconds of it. Only on numbered Ranges. |
+| `addItem(Range\|CanvasSegment\|SpecificResource $item)` | `items` | Sub-ranges are embedded; canvases are written as `{id, type: "Canvas"}` references. A `SpecificResource` with a selector lists part of a Canvas, e.g. an article's regions on a newspaper page (cookbook recipe 0025). |
+| `addCanvas(Canvas\|string $canvas, ?float $start = null, ?float $end = null)` | `items` | Written as `…/canvas/1#t=0,302.05`. With only `$start`, the segment runs to the end (`#t=3971.24`). |
+| `getItems(): list<Range\|CanvasSegment>` / `getRanges(): list<Range>` | | |
+| `reference(): array` | | `{id, type}`. |
+
+`Model\CanvasSegment::create(Canvas|string $canvas, ?float $start = null, ?float $end = null)` checks that `$start ≥ 0` and `$end > $start`. The validator reports a Range with no items (error), no label (warning), a canvas that isn't in the Manifest (warning), a time segment on a canvas without a duration (error), and a segment that runs past the canvas duration (warning).
+
+Planned for Phase 3:
+
+| Method | Spec property | Notes |
+|---|---|---|
+| `setStart(Canvas\|SpecificResource\|string\|null $start)` | `start` | |
+| `setSupplementary(?AnnotationCollection $c)` | `supplementary` | |
+| `setNavDate`, `setNavPlace`, `setViewingDirection`, `setPlaceholderCanvas`, `setAccompanyingCanvas` | | |
+
+### 3.5 `Model\AnnotationPage` — done (`RawResource` items in Phase 2)
+
+| Method | Spec property | Notes |
+|---|---|---|
+| `static create(?string $id = null): AnnotationPage` | | An ID is needed if the page is referenced or top-level. |
+| `addItem(Annotation\|RawResource $a)` | `items` | |
+| `addItems(iterable $annotations)` | `items` | |
+| `getItems(): list<Annotation\|RawResource>` | | |
+| `setPartOf(?AnnotationCollection $c)` / `getAnnotationCollection()` | `partOf` | Written first in `partOf`, as `{id, type}` plus whatever `label`, `total`, `first` and `last` the collection has (cookbook recipe 0309). |
+| `setNext(AnnotationPage\|string\|null $p)` / `setPrev(…)` | `next`, `prev` | |
+| `setStartIndex(?int $i)` | `startIndex` | |
+| `isEmpty(): bool` | | |
+
+### 3.6 `Model\AnnotationCollection` — done
+
+| Method | Spec property | Notes |
+|---|---|---|
+| `static create(string $id, ?LanguageMap $label = null): AnnotationCollection` | | |
+| `static paged(string $id, ?LanguageMap $label, int $total, int $pageSize, callable $pageId): AnnotationCollection` | | `$pageId(int $n): string` builds each page URI. Sets `first` and `last`. |
+| `setTotal(?int $n)` | `total` | |
+| `setFirst(AnnotationPage\|string\|null $p)` / `setLast(…)` | `first`, `last` | Written as page IDs. |
+| `page(int $n): AnnotationPage` | | Returns page *n* (from 1) with `id`, `partOf`, `startIndex`, `next` and `prev` already set. Only on a collection from `paged()`; throws `InvalidArgumentException` if *n* is out of range. |
+| `pageCount(): int` | | |
+
+### 3.7 `Model\Annotation` — done (`RawResource` bodies and `Agent` creators in Phase 2)
+
+| Method | Spec property | Notes |
+|---|---|---|
+| `static create(string $id, Motivation\|string $motivation): Annotation` | | A string is for custom motivations, e.g. `contentState`. |
+| `addMotivation(Motivation\|string $m)` | `motivation` | An annotation can have several motivations. |
+| `getMotivations(): list<…>` | | |
+| `addBody(Body $body)` | `body` | Any `Annotation\Body\Body`: a content resource, `Choice`, `TextualBody`, `SpecificResource` or GeoJSON `Feature`. A single body is written as an object; several as an array. |
+| `setBody(?Body $body)` | `body` | Replaces all bodies. |
+| `setTarget(Canvas\|SpecificResource\|Reference\|string $target)` | `target` | A string can include a fragment (`…#xywh=…`). A Canvas is written as its ID; a `Reference` as `{id, type, partOf}` (a Canvas in another Manifest, cookbook recipes 0485 and 0540). |
+| `addTarget(…)` | `target` | Several targets. |
+| `getTargets(): list<…>` | | |
+| `setStylesheet(?string $url)` / `setInlineStylesheet(?string $css)` | `stylesheet` | CSS for the `styleClass` of the annotation's SpecificResources: a URL (cookbook recipe 0045) or a `CssStylesheet` written in (recipe 0040). |
+| `setTimeMode(?TimeMode $m)` | `timeMode` | |
+| `setCreator(string\|Agent\|null $c)` | `creator` | |
+| `setCreated(?DateTimeInterface $d)` / `setModified(?DateTimeInterface $d)` | `created`, `modified` | Written in UTC. |
+
+### 3.8 `Model\ManifestReference` — done
+
+A Collection member that is not built in full here, for example an external manifest.
+
+| Method | Notes |
+|---|---|
+| `static create(string $id, ?LanguageMap $label = null, string $type = 'Manifest'): ManifestReference` | Use `type: 'Collection'` for a sub-collection; any other type is rejected. |
+| `setLabel(?LanguageMap $l)` / `addThumbnail(ContentResource $t)` | |
+| `setNavDate(?NavDate $d)` / `setNavPlace(?NavPlace $p)` | |
+
+`Model\Reference` is a plain pointer, `{id, type}` with optional `partOf`: `Reference::create(string $id, string $type)`, `Reference::canvas(Canvas|string $canvas, ?string $partOf = null)` and `addPartOf(string $id, string $type = 'Manifest')`. Use it as an annotation target or a `SpecificResource` source.
+
+### 3.9 `Model\RawResource` — Phase 2
+
+| Method | Notes |
+|---|---|
+| `static fromJson(string $json): RawResource` | Throws `InvalidRawResourceException` on invalid JSON or a missing `type`. |
+| `static fromArray(array $data): RawResource` | |
+| `getType(): string` / `getId(): ?string` | Read from the data. |
+| `toArray(): array` | The original data (the serialiser removes a nested `@context`). |
+
+### 3.10 `Model\Agent` (provider) — Phase 1
+
+| Method | Notes |
+|---|---|
+| `static create(string $id, LanguageMap $label): Agent` | |
+| `addHomepage(…)` / `addSeeAlso(…)` | Same signatures as in §2. |
+| `addLogo(Image $logo)` | |
+
+---
+
+## 4. Content resources
+
+`Model\Content\ContentResource` is the shared base for everything that can be painted, used as a thumbnail, or used as an annotation body. **Phase 1**
+
+| Method (all content resources) | Spec property |
+|---|---|
+| `setFormat(?string $mime)` / `getFormat(): ?string` | `format` (recommended, not required; `null` leaves it out) |
+| `addLanguage(string $lang)` | `language` |
+| `setProfile(?string $profile)` | `profile` |
+| `addService(Service $s)` | `service` |
+| `setLabel`, `addThumbnail`, `addAnnotationPage`, … | See §2 |
+
+### Required properties are part of the type
+
+Each content class's `create()` **requires** the properties that the resource needs to be usable on a Canvas, and the parameters are non-nullable. Leaving one out is flagged by your IDE and by PHPStan as you write the code. At runtime it's an `ArgumentCountError`/`TypeError` if one is missing, and an `InvalidArgumentException` if a value is out of range (≤ 0).
+
+| Interface (`Model\Content\…`) | Guarantees | Implemented by |
+|---|---|---|
+| `Spatial` | `getWidth(): int`, `getHeight(): int` (both > 0) | `Image`, `Video` |
+| `Temporal` | `getDuration(): float` (> 0) | `Sound`, `Video` |
+| `ContentResource` | `getId(): string`, `getFormat(): string` | all of the above, plus `Text`, `Dataset` |
+
+`Canvas::forContent()` reads these interfaces, so a Canvas built from a `Video` always gets its width, height and duration.
+
+| Class | `type` | Constructor (all arguments required unless shown with a default) | Implements | Extra methods |
+|---|---|---|---|---|
+| `Image` | Image | `create(string $id, string $format, int $width, int $height)` | `Spatial` | `setDimensions(int $w, int $h)` |
+| `UnsizedImage` | Image | `Image::withoutDimensions(string $id, ?string $format = null)` | — | For thumbnails, logos and annotation bodies whose size is unknown; leave out the format only if it isn't known either (cookbook recipes 0064 and 0234). It's a separate class that isn't `Spatial`, so `Canvas::forContent()` rejects it at type level, and the validator reports an **error** if it's painted with `paint()`. |
+| `UnsizedVideo` | Video | `Video::withoutDimensions(string $id, string $format, float $duration)` | `Temporal` | A video whose size is unknown, on a Canvas with only a duration (cookbook recipe 0015). `setDuration(float)` |
+| `Sound` | Sound | `create(string $id, string $format, float $duration)` | `Temporal` | `setDuration(float)` |
+| `Video` | Video | `create(string $id, string $format, int $width, int $height, float $duration)` | `Spatial`, `Temporal` | `setDimensions(int $w, int $h)`, `setDuration(float)` |
+| `Text` | Text | `create(string $id, string $format)` | — | |
+| `Dataset` | Dataset | `create(string $id, string $format)` | — | |
+| `Model3d` | Model | `create(string $id, string $format)` | — | |
+| `Choice` | Choice | `create()` | — | `addItem(ContentResource $r)`: alternatives, e.g. different resolutions or languages. All items must have the same kind (all `Spatial`, all `Temporal`…). |
+
+Required properties have no `null` setter: you can change them but not unset them.
+
+### When the values come from data that might be incomplete
+
+Values from a database can be `null`. Instead of checking each one yourself, use `fromNullable()`. It takes nullable arguments and throws **one** exception that names everything missing:
+
+| Method | Throws |
+|---|---|
+| `Image::fromNullable(string $id, ?string $format, ?int $width, ?int $height): Image` | `IncompleteResourceException` |
+| `Sound::fromNullable(string $id, ?string $format, ?float $duration): Sound` | `IncompleteResourceException` |
+| `Video::fromNullable(string $id, ?string $format, ?int $width, ?int $height, ?float $duration): Video` | `IncompleteResourceException` |
+
+`IncompleteResourceException` has `resourceType(): string` (`"Video"`), `missing(): list<string>` (e.g. `['height', 'duration']`) and `resourceId(): string`. Its message reads: *`Video https://stream.mux.com/abc.m3u8 is missing: height, duration`*.
+
+---
+
+## 5. Services
+
+`Model\Service\Service` is the shared interface. **Done** (image and search services)
+
+| Class | `type` | Constructor | Extra methods |
+|---|---|---|---|
+| `ImageService3` | ImageService3 | `create(string $id, string $profile = 'level0')` | `setDimensions(int $w, int $h)`, `addSize(int $w, int $h)`, `addTile(int $width, list<int> $scaleFactors, ?int $height = null)`, `setMaxWidth/Height/Area(?int)`, `addExtraFeature(string)`, `addExtraFormat(string)`, `addExtraQuality(string)`, `setProtocol(?string)`. A trailing `/` on the ID is removed, as the Image API requires. |
+| `ImageService2` | ImageService2 | `create(string $id, string $profile = 'level0')` | Same as above. Written with `@id`/`@type` as Image API 2 requires. |
+| `SearchService2` | SearchService2 | `create(string $id)` | `addService(AutoCompleteService2 $s)` |
+| `AutoCompleteService2` | AutoCompleteService2 | `create(string $id)` | |
+| `GenericService` | *(given)* | `create(string $id, string $type, ?string $profile = null)` | `setExtra(string $prop, mixed $v)` |
+
+All services have `addService(Service $s)` for nested services. `ImageService3::fromInfoJson(array $info)` builds one from an `info.json` array that you have already fetched (the library never fetches it).
+
+---
+
+## 6. Annotation building blocks
+
+### 6.1 `Annotation\Motivation` (enum) — Phase 1/2
+
+| Case | Value | Source |
+|---|---|---|
+| `Painting` | painting | IIIF |
+| `Supplementing` | supplementing | IIIF |
+| `Commenting` | commenting | W3C |
+| `Tagging` | tagging | W3C |
+| `Describing` | describing | W3C |
+| `Identifying` | identifying | W3C |
+| `Classifying` | classifying | W3C |
+| `Linking` | linking | W3C |
+| `Highlighting` | highlighting | W3C |
+| `Bookmarking` | bookmarking | W3C |
+| `Questioning` | questioning | W3C |
+| `Replying` | replying | W3C |
+| `Assessing` | assessing | W3C |
+| `Editing` | editing | W3C |
+| `Moderating` | moderating | W3C |
+| `Contextualizing` | contextualizing | IIIF Content Search 2 |
+
+`Annotation\Body\Body` is the interface every annotation body implements: `ContentResource`, `Choice`, `TextualBody`, `SpecificResource` and `Value\Feature`. A `Choice` can hold content resources or TextualBodies (e.g. a comment in several languages, cookbook recipe 0346).
+
+### 6.2 `Annotation\Body\TextualBody` — done (HTML sanitising in Phase 3)
+
+| Method | Spec property | Notes |
+|---|---|---|
+| `static create(string $value, ?string $language = null, ?string $format = 'text/plain'): TextualBody` | `value`, `language`, `format` | Pass `format: null` to leave the format out. `text/html` values will be sanitised when serialised (Phase 3). |
+| `static multilingual(array<lang, ?string> $values, string $format = 'text/plain'): list<TextualBody>` | | One body per non-empty language, e.g. `['en' => …, 'cy' => …]`. |
+| `setId(?string $id)` | `id` | Optional. |
+| `setValue(string)` / `setLanguage(?string)` / `setFormat(?string)` | | |
+| `setPurpose(Motivation\|string\|null $p)` | `purpose` | e.g. `Tagging` on a tag body. |
+| `setGenerator(?Software $s)` | `generator` | The software (e.g. AI model) that wrote the text: `{type: Software, name}`. Null means a person did. |
+
+### 6.3 `Annotation\Target\SpecificResource` — done
+
+| Method | Spec property | Notes |
+|---|---|---|
+| `static create(string\|Canvas\|Reference\|ContentResource\|TextualBody $source): SpecificResource` | `source` | A URI is written as a plain string; a Canvas or `Reference` as `{id, type}`; content and TextualBodies are embedded in full (an image to rotate, recipe 0040; a styled note, recipe 0045). |
+| `static forCanvas(Canvas\|string $canvas, ?string $partOf = null): SpecificResource` | `source` (+ `partOf`) | A Canvas source; `$partOf` is the Manifest URI. e.g. a link to another page (recipe 0022). |
+| `setId(?string $id)` | `id` | |
+| `getSource()` / `getSourceId(): ?string` | | |
+| `setSelector(?Selector $s)` | `selector` | Replaces all selectors. |
+| `addSelector(Selector $s)` | `selector` | Several selectors, as alternatives. |
+| `setPurpose(Motivation\|string\|null $p)` | `purpose` | |
+| `setStyleClass(?string $c)` | `styleClass` | |
+| `setLabel(LanguageMap\|string\|array\|null $l)` | `label` | e.g. the name of an identified entity: `LanguageMap::none('Ammanford')`. |
+| `setGenerator(?Software $s)` | `generator` | The software that suggested this resource. |
+
+`Annotation\Software`: `static create(string $name, ?string $id = null)`, written as `{id?, type: Software, name}`.
+
+### 6.4 Selectors (`Annotation\Selector\…`) — done
+
+| Class | Constructors | Output |
+|---|---|---|
+| `FragmentSelector` | `xywh(int $x, int $y, int $w, int $h, ?string $unit = null)` (`unit: 'pixel'` writes `xywh=pixel:…`), `xywhPercent(float …)`, `time(float $start, ?float $end = null)`, `fromValue(string $value, ?string $conformsTo = MEDIA_FRAGMENTS)` (any value unchanged; what the mappers use) | `{type: FragmentSelector, conformsTo: media-frags, value: "xywh=…" \| "t=…"}`; `fromValue(…, null)` leaves out `conformsTo`. `timeRange(): ?array{start, end}` and `static parseTime(string $fragment)` read a `t=` time (seconds or npt clock time), e.g. to sort transcript segments. |
+| `SvgSelector` | `create(string $svg)` | `{type: SvgSelector, value}`. The SVG is checked to be well-formed. |
+| `PointSelector` | `xy(int $x, int $y)`, `t(float $t)`, `create(?int $x, ?int $y, ?float $t)` | `{type: PointSelector, x, y, t}` |
+| `TextQuoteSelector` | `create(string $exact, ?string $prefix = null, ?string $suffix = null)`, `fromMatch(string $text, string $query, int $context = 30, bool $caseSensitive = false): ?TextQuoteSelector` | `{type: TextQuoteSelector, prefix, exact, suffix}`. `fromMatch` returns `null` when there is no match. |
+| `ImageApiSelector` | `create(?string $region = null, ?string $size = null, ?string $rotation = null, ?string $quality = null, ?string $format = null)` | `{type: ImageApiSelector, …}` |
+
+Every selector also has `toFragment(): ?string`, which returns the URI fragment form (`xywh=…`, `t=…`) when there is one.
+
+---
+
+## 7. Values
+
+All of these live in `Value\…`. Invalid input throws `InvalidArgumentException` when the value is created. **Phase 1** (NavPlace: Phase 3)
+
+### 7.1 `LanguageMap`
+
+| Method | Notes |
+|---|---|
+| `static from(array<string, string\|list<string>\|null> $values): LanguageMap` | Drops `null` and `''`. Keys must be BCP 47 codes or `none`. |
+| `static none(string\|list<string> ...$values): LanguageMap` | Language-neutral. |
+| `static empty(): LanguageMap` | |
+| `with(string $lang, string\|list<string> $values): LanguageMap` | Returns a copy with the language added. |
+| `get(string $lang): list<string>` | |
+| `first(string ...$preferred): ?string` | First value in the preferred languages, then any language. |
+| `languages(): list<string>` | |
+| `isEmpty(): bool` | Empty maps are left out of the output. |
+| `map(callable $fn): LanguageMap` | Applies `$fn(string $value, string $lang)` to each value (e.g. sanitising). |
+| `toArray(): array` | |
+
+### 7.2 Others
+
+| Class | Methods |
+|---|---|
+| `MetadataEntry` | `create(LanguageMap $label, LanguageMap $value)`, `getLabel()`, `getValue()` |
+| `RequiredStatement` | `create(LanguageMap $label, LanguageMap $value)`, `getLabel()`, `getValue()`, `appendValue(LanguageMap $more, string $separator = ' ')` |
+| `Rights` | `uri(string $uri)` (allows `creativecommons.org/licenses/…`, `creativecommons.org/publicdomain/…`, `rightsstatements.org/vocab/…`), `static allowNamespace(string $prefix)` (for registered extensions), `__toString()` |
+| `NavDate` | `fromDate(int $y, int $m = 1, int $d = 1)`, `fromDateTime(DateTimeInterface $dt)`, `fromString(string $xsdDateTime)`, `__toString()` (always `…Z`) |
+| `NavPlace` | A GeoJSON FeatureCollection. `create(?string $id = null)`, `point(float $lat, float $lon, ?LanguageMap $label = null)`, `polygon(list<array{float, float}> $lonLat, ?LanguageMap $label = null)`, `addFeature(Feature $f)`, `setId(?string)`, `getFeatures()`, `toArray()`. Using one adds the navPlace context. Cookbook recipes 0154, 0240 and 0318. |
+| `Feature` | A GeoJSON Feature. `point(float $lat, float $lon, ?LanguageMap $label = null)`, `polygon(list<array{float, float}> $lonLat, …)`, `geometry(string $type, array $coordinates, …)` for other geometry types, `setId(?string)`, `setLabel(?LanguageMap)`, `toArray()`. Coordinates are written in GeoJSON order, `[longitude, latitude]`. Also an annotation body that geolocates part of a Canvas (cookbook recipe 0139), which adds the GeoJSON context. |
+
+---
+
+## 8. Enums
+
+| Enum | Cases |
+|---|---|
+| `Value\Behavior` | `AutoAdvance`, `NoAutoAdvance`, `Repeat`, `NoRepeat`, `Unordered`, `Individuals`, `Continuous`, `Paged`, `FacingPages`, `NonPaged`, `MultiPart`, `Together`, `Sequence`, `ThumbnailNav`, `NoNav`, `Hidden` |
+| `Value\ViewingDirection` | `LeftToRight`, `RightToLeft`, `TopToBottom`, `BottomToTop` |
+| `Value\TimeMode` | `Trim`, `Scale`, `Loop` |
+| `Validation\Severity` | `Error`, `Warning` |
+
+---
+
+## 9. Serialisation
+
+### 9.1 `Serializer\V3\Serializer` (implements `Serializer\SerializerInterface`) — Phase 1
+
+| Method | Notes |
+|---|---|
+| `__construct(?ContextRegistry $contexts = null, ?HtmlSanitizer $sanitizer = null)` | |
+| `serialize(Resource\|RawResource\|SearchResponse $resource, ?SerializationOptions $options = null): string` | JSON string. The given resource is the top level and gets `@context`. |
+| `normalize(…same…): array` | The same as an array, before JSON encoding. |
+| `version(): string` | `"3.0"` |
+
+### 9.2 `Serializer\SerializationOptions`
+
+| Option (constructor arg) | Default | Effect |
+|---|---|---|
+| `embedAnnotations: bool` | `false` | `true` writes `annotations` pages in full; `false` writes `{id, type}` only. |
+| `strict: bool` | `false` | Validates first and throws `InvalidResourceException` on any error. |
+| `pretty: bool` | `false` | Pretty-printed JSON. |
+| `sanitizeHtml: bool` | `true` | Runs `HtmlSanitizer` over language map values that are HTML. |
+| `includeContext: bool` | `true` | Set to `false` to leave out `@context`, e.g. when inserting the output into another document. |
+
+`SerializationOptions` also has a `with(...)` method that returns a modified copy.
+
+### 9.3 `Serializer\ContextRegistry`
+
+| Method | Notes |
+|---|---|
+| `static default(): ContextRegistry` | The Presentation 3 context only. |
+| `register(string $contextUri, callable $isUsed)` | `$isUsed(Resource $root): bool`, e.g. for a new extension. Registered contexts come before the presentation context. |
+| `contextFor(Resource $root, list<string> $used = []): string\|list<string>` | `$used` comes first. The serialiser passes the contexts of what it wrote: `NAVPLACE` (`http://iiif.io/api/extension/navplace/context.json`) when any `navPlace` is written, and `GEOJSON` (`http://geojson.org/geojson-ld/geojson-context.jsonld`) for a `Feature` body. A referenced annotation page doesn't bring its contexts with it; they are added when the page itself is served. |
+
+---
+
+## 10. Validation
+
+### 10.1 `Validation\Validator` — Phase 1
+
+| Method | Notes |
+|---|---|
+| `validate(Resource\|SearchResponse $resource): list<Violation>` | Walks the whole tree. |
+| `isValid(Resource $resource): bool` | `true` if there are no `Error`s. Warnings are allowed. |
+| `addRule(Rule $rule)` | Custom rules (`Validation\Rule` interface: `check(Resource $r, string $path): iterable<Violation>`). |
+
+### 10.2 `Validation\Violation`
+
+Read-only properties: `Severity $severity`, `string $path` (e.g. `items[0].items[0].items[0].body.width`), `string $message`, `?string $rule`.
+
+---
+
+## 11. Content Search
+
+### 11.1 `Search\SearchResponse` — done
+
+A IIIF Content Search 2.0 response, serialised with `Serializer` (with the Search 2 context, `SearchResponse::CONTEXT`) and checked with `Validator`, which validates each result. `items` is always written, so no results is `items: []`.
+
+| Method | Spec property | Notes |
+|---|---|---|
+| `static create(string $requestUrl): SearchResponse` | `id` | |
+| `setPaging(int $total, int $pageSize, int $page, callable $pageUrl, ?string $collectionUrl = null)` | `partOf`, `startIndex`, `next`, `prev` | `$pageUrl(int $n): string`. Pages are numbered from 0. The collection (`partOf`) is `$collectionUrl`, by default the response URL without its `page` parameter. |
+| `addResult(Annotation $annotation, TextQuoteSelector\|list<TextQuoteSelector>\|null $match = null)` | `items` (+ `annotations`) | A match creates a `contextualizing` annotation that targets the result, written in one embedded AnnotationPage. |
+| `getResults(): list<Annotation>` / `getMatches()` | | |
+| `getTotal()`, `getStartIndex()`, `getCollectionId()`, `getFirst()`, `getLast()`, `getNext()`, `getPrev()` | | The paging as written; `next` and `prev` are null on the last and first pages. |
+| `isEmpty(): bool` | | |
+
+---
+
+## 12. Mapping (Drupal entity arrays)
+
+The input is always a **Drupal-normalised entity array** (`$entity->toArray()`, or decoded REST JSON). The library ships **no site-specific field mapping**: you describe your content model in a `MappingConfig`. The PCW configuration is in the [wiki](wiki/PCW-Item-Mapping.md). **Phase 4**
+
+**Field specs.** Wherever a config method takes a `$field`, it accepts a `FieldSpec`:
+- `string`: one field; the value goes to the default language (or `none`)
+- `array<lang, string>`: one field per language
+- `callable(array $entity): mixed`: anything custom; return `null` to skip
+
+### 12.1 Helpers (`Mapping\…`)
+
+| Class | Methods |
+|---|---|
+| `FieldReader` — done | A field spec is a field name, `"field.property"` (one property of a field's items: a reference such as `"field_canvas_key.target_id"`, or one part of a compound field such as `"field_resource.title_cy"`; the parser writes it the same way), or a `Closure(array $entity)`. `static property($spec): ?array{field, property}` splits the dotted form. `static values(array $entity, $spec, string ...$properties): list<scalar>` (non-empty values; properties default to `value`, `target_id`, `uri`), `static aligned(…): list<?scalar>` (empty values kept as null, to line up with another field), `static string(…): ?string` (the first value), `static links(array $entity, $spec): list<array{uri, title}>`, `static name($spec): string`. Planned: `references()`. |
+| `LanguageFields` | `static read(array $entity, string\|array\|callable $spec, ?string $defaultLanguage = null, ?callable $transform = null): LanguageMap` (resolves a `FieldSpec` to a language map), `static fromTranslations(array<lang, array> $translations, string $field, ?callable $transform = null): LanguageMap` |
+| `HtmlSanitizer` | `sanitize(string $html): string` (cuts down to the IIIF-allowed tags; the result always starts with `<` and ends with `>`), `toPlainText(string $html): string`, `isHtml(string $value): bool` |
+| `GeoPoint` | `static fromField(array $entity, string $field, ?LanguageMap $label = null): ?NavPlace` (reads a Drupal geofield: `lat`/`lon`, or WKT `POINT (lon lat)`) |
+| `IsoDate` | `static toNavDate(?string $value): ?NavDate` (ISO 8601 date or date-time; `null` if incomplete). The default parser for `navDate()`. |
+| `IdStrategy` (interface) / `TemplateIdStrategy` | `__construct(string $baseUrl, array<string, string> $templates = [])` (base e.g. `https://example.org/iiif`; templates use `{base}`, `{item}`, `{key}`, `{name}`); `manifest(int\|string $itemId)` → `{base}/manifest/{item}`, `canvas(int\|string $itemId, int\|string $canvasKey)` → `…/canvas/{key}`, `annotation(int\|string $itemId, int\|string $annotationId)` → `…/annotation/{key}`, `annotationPage(int\|string $itemId, string $name)` → `…/page/{name}`, `annotationCollection(int\|string $itemId)` → `…/annotations`, `range(int\|string $itemId, string $name)` → `…/range/{name}`, `search(int\|string $itemId)`, `autocomplete(int\|string $itemId)`, `collection(int\|string $collectionId)` → `{base}/collection/{item}`. **Done:** `manifest()`, `canvas()`, `annotation()`, `annotationPage()`, plus `parseManifest(string $uri): ?string`, `parseCanvas(string $uri): ?array{item, key}` and `parseAnnotation(string $uri): ?array{item, key}` (the entity to update or delete when a published annotation comes back; null for a draft `urn:uuid:` ID), which read IDs back. The rest are planned. |
+
+### 12.2 Resolver interfaces (`Mapping\Resolver\…`): implemented by you
+
+| Interface | Methods |
+|---|---|
+| `MediaResolver` | `resolve(string $field, array $reference): ?MediaResult` (`null` skips the reference) |
+| `MediaResult` (value) | `static create(int\|string $key, ContentResource\|Choice $content, ?Image $thumbnail = null)`; read-only `$key` (the canvas key: something stable, e.g. a file ID), `$content`, `$thumbnail` (for video, also the fallback poster) |
+| `TermResolver` | `label(array $reference): ?LanguageMap` |
+| `RightsResolver` | `resolve(array $entity): RightsResult` |
+| `MapRightsResolver` (provided) | `static fromField(string $field, array<string, RightsResult> $map, ?RightsResult $default = null): MapRightsResolver`: looks up a code field in a table you supply. `with(string $code, RightsResult $r): static` |
+| `RightsResult` (value) | `static uri(Rights $r)`, `static statement(LanguageMap $s)`, `static both(Rights $r, LanguageMap $s)`, `static none()`, `getRights(): ?Rights`, `getStatement(): ?LanguageMap` |
+
+### 12.3 `Mapping\MappingConfig`
+
+Starts empty. Every method returns `static`. Labels (`$label`) are `array<lang, string>` or a `LanguageMap`.
+
+| Method | Maps to |
+|---|---|
+| `static create()` / `static fromArray(array $config)` | `fromArray` takes the same settings as a plain array (e.g. from Drupal config or YAML); callables are PHP-only |
+| `defaultLanguage(?string $lang)` | language used for single-field specs (default: `none`) |
+| `missingLanguage(MissingLanguage $policy)` | `Omit` (default) or `FallbackToNone` when a language's field is empty |
+| `label($field)` / `summary($field, bool $html = false)` | `label`, `summary` |
+| `metadata($field, $label, bool $html = false)` | a `metadata` entry |
+| `termMetadata($field, $label)` | a `metadata` entry from taxonomy references (via `TermResolver`) |
+| `requiredStatement($label, $value)` | `requiredStatement`; a `RightsResolver` statement is added to the value |
+| `navDate($field)` | `navDate`; a string field is parsed with `IsoDate`, use a callable for other formats |
+| `navPlace($field)` | `navPlace`, via `GeoPoint` |
+| `homepage(callable $fn)` | `homepage`; `$fn(array $e)` returns a list of URL strings or `['id', 'label'?, 'language'?, 'format'?]` arrays |
+| `seeAlso(callable $fn)` / `rendering(callable $fn)` | `seeAlso` / `rendering`; lists of `['id', 'format'?, 'type'?, 'label'?, 'language'?, 'profile'?]` arrays. Entries with an empty `id` are skipped. |
+| `members(string $field)` | Collections: the reference field that lists members; the member arrays passed to `CollectionMapper::map()` are ordered to match it |
+| `thumbnail($field)` | manifest `thumbnail` (via `MediaResolver`) |
+| `canvases(string $field)` | one Canvas per media reference, in call order |
+| `documents(string $field, bool $paintWhenAlone = false)` | `rendering`, plus a Canvas when the entity has no other media |
+| `coverImage(?string $field)` | audio → `accompanyingCanvas`, video → `placeholderCanvas` (falling back to the `MediaResult` thumbnail), plus manifest `thumbnail` |
+| `coverImageAsPlaceholder(bool $also = false)` | audio: also use the cover as `placeholderCanvas` |
+| `externalManifest(?string $field)` | field holding an external manifest URI; such entities aren't mapped |
+| `search(bool $enabled = true, ?string $url = null, bool $autocomplete = true, ?string $autocompleteUrl = null)` | `SearchService2` (+ `AutoCompleteService2`). Off by default; URLs may contain `{item}`; defaults come from `IdStrategy` |
+| `itemId($field = 'nid')` | the `{item}` value used in IDs |
+| `incompleteMedia(IncompleteMedia $policy)` | what to do when a `MediaResolver` throws `IncompleteResourceException`: `Throw` (default), or `Skip` (leave that media out and record an issue) |
+| `extra(callable $fn)` | `$fn(Manifest $m, array $entity): void`, run last, for anything else |
+
+### 12.4 Mappers (`Mapping\…`)
+
+| Class | Methods |
+|---|---|
+| `ManifestMapper` | `__construct(IdStrategy $ids, MappingConfig $config, MediaResolver $media, ?TermResolver $terms = null, ?RightsResolver $rights = null)`, `map(array $entity): Manifest`, `mapTranslations(array<lang, array> $translations): Manifest`, `hasExternalManifest(array $entity): bool`, `externalManifestUri(array $entity): ?string`, `issues(): list<Violation>` (warnings from the last `map()`, e.g. skipped incomplete media) |
+| `CollectionMapper` | `__construct(IdStrategy $ids, MappingConfig $config, ManifestMapper $members, ?MediaResolver $media = null, ?TermResolver $terms = null)` (`$media`/`$terms` for the collection's own thumbnail and term metadata), `map(array $collection, iterable $members): Collection`, `mapMember(array $entity): ManifestReference` |
+| `AnnotationMappingConfig` — done | `create()`, `item($field)`, `key($field = 'nid')`, `motivation($field)`, `defaultMotivation(?Motivation $m)`, `targetCanvas($field)`, `targetUri($field)`, `targetManifest($field)` (the external manifest, as `partOf`), `selector($value, $type = null)` (with no type field, the type is worked out from the value), `label($fields)`, `body($fields, string $format = 'text/plain')` (format may also be a field), `textChoice(bool $choice = true)` (text in several languages as one `Choice`, as in cookbook recipe 0346), `generator($fields)`, `resources($field, bool $title = true)` (a link field, whose title is the resource's language-neutral `label.none`; with `title: false`, a plain URI field, and a language-neutral name is saved in every `resourceLabel()` language), `resourceGenerator($field)`, `resourceManifest($field)` (the manifest of each resource that is another site's canvas, written as its `partOf`; lined up with `resources()`), `resourceLabel([lang => field])` (the resource's name per language, lined up with `resources()`), `creator($field)`, `created($field)`, `modified($field)`, `rule(Motivation\|string $m, string $label, string $body, string $resources)` (which fields a motivation uses: `UNUSED`, `OPTIONAL_ONE`, `OPTIONAL_MANY`, `REQUIRED_ONE`, `REQUIRED_MANY`; defaults in `DEFAULT_RULES`). `$fields` is `[lang => field]` or one field for text with no language. Planned: `fromArray()`. `rawJson()` was dropped: annotations are stored as fields only. |
+| `AnnotationMapper` — done | `__construct(IdStrategy $ids, AnnotationMappingConfig $config)`, `map(array $entity): Annotation`, `mapPages(iterable $entities, string $groupBy = self::GROUP_BY_CANVAS): array<array-key, AnnotationPage>`, `check(array $entity): list<Violation>` (errors for missing or extra values, warnings for fields the motivation doesn't use); constants `GROUP_BY_CANVAS`, `GROUP_BY_MOTIVATION` and `GROUP_BY_ITEM` (one page per item, named `annotations`) |
+| `AnnotationParser` — done | `__construct(IdStrategy $ids, AnnotationMappingConfig $config)`, `parse(array\|string $annotation, int\|string\|null $item = null): array<field, list<array>>`: annotation JSON → field values, for saving. Throws `InvalidResourceException` listing whatever has no field to go in. A format field is always filled, with `AnnotationMappingConfig::DEFAULT_FORMAT` when there is no text, so it can be required. |
+| `ExternalAnnotationPageMapper` | `__construct(IdStrategy $ids, AnnotationMapper $annotations)`, `map(array $item, iterable $annotations, string $name = 'external'): AnnotationPage` |
+
+---
+
+## 13. Exceptions
+
+Every library exception implements `Exception\IiifException`.
+
+| Exception | Thrown when |
+|---|---|
+| `\InvalidArgumentException` | A value can never be valid (a bad URI, language code, rights URI, dimension or SVG). |
+| `Exception\InvalidResourceException` | Strict serialisation finds errors. `violations(): list<Violation>` lists them. |
+| `Exception\IncompleteResourceException` | `Image`/`Sound`/`Video::fromNullable()` is given `null` for a required property. `missing()` lists them. |
+| `\ArgumentCountError` / `\TypeError` | (PHP) A required constructor argument is missing or `null`. Static analysis flags this before runtime. |
+| `Exception\InvalidRawResourceException` | `RawResource` is given invalid JSON or JSON with no `type`. |
+| `Exception\ExternalManifestException` | `ManifestMapper::map()` is called on an entity whose `externalManifest()` field is set. |
+| `Exception\MappingException` | A required source field is missing or malformed in the input array (the message names the field). |
+| `\OutOfRangeException` | `AnnotationCollection::page()` is asked for a page that doesn't exist. |
+
+## Untrusted Presentation input
+
+`Pcw\Iiif\Presentation\Input\PresentationInput`
+
+- `__construct(int $maxBytes = 1048576, int $maxDepth = 64, ?int $maxRangeLevels = null)`: positive byte limit, JSON nesting limit between 4 and 512, and optionally how deeply Ranges may nest (a top-level Range is level 1; e.g. 2 for chapters with sections). Deeper Ranges are an error with rule `input-range-levels`.
+- `collection(string|array|stdClass $input): InputResult`: collection listing with Manifest/Collection references.
+- `range(string|array|stdClass $input, ?Manifest $manifest = null): InputResult`: a Range and nested ranges/canvas references.
+- `structures(string|array|stdClass $input, ?Manifest $manifest = null): InputResult`: the structures array, optionally checked against a Manifest.
+
+`InputResult` exposes readonly `resource`, `data`, `violations`, plus `isValid(): bool` and `toJson(): string`. Invalid input has no model or cleaned data; serializing it throws LogicException. Successful structures input returns a list of Range models.
+
+`Validator::validate(Resource $resource, ?Manifest $manifest = null)` also accepts a Manifest context for standalone Range checks. The context is cleared after each call.
+
+See [Accepting untrusted collection and structures JSON](USAGE.md#accepting-untrusted-collection-and-structures-json) for the supported subset, plain-text sanitization policy, errors, limits and rendering requirements.
