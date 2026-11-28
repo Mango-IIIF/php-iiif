@@ -184,7 +184,7 @@ Planned for Phase 3:
 | `page(int $n): AnnotationPage` | | Returns page *n* (from 1) with `id`, `partOf`, `startIndex`, `next` and `prev` already set. Only on a collection from `paged()`; throws `InvalidArgumentException` if *n* is out of range. |
 | `pageCount(): int` | | |
 
-### 3.7 `Model\Annotation` — done (`RawResource` bodies and `Agent` creators in Phase 2)
+### 3.7 `Model\Annotation` — done (`RawResource` bodies in Phase 2)
 
 | Method | Spec property | Notes |
 |---|---|---|
@@ -198,7 +198,8 @@ Planned for Phase 3:
 | `getTargets(): list<…>` | | |
 | `setStylesheet(?string $url)` / `setInlineStylesheet(?string $css)` | `stylesheet` | CSS for the `styleClass` of the annotation's SpecificResources: a URL (cookbook recipe 0045) or a `CssStylesheet` written in (recipe 0040). |
 | `setTimeMode(?TimeMode $m)` | `timeMode` | |
-| `setCreator(string\|Agent\|null $c)` | `creator` | |
+| `setCreator(string\|Agent\|null $c)` | `creator` | `Annotation\Agent::person(string $id, ?string $name = null)` writes a `Person` with an ID and optional display name. A string writes a URI. |
+| `setGenerator(?Software $s)` / `getGenerator(): ?Software` | `generator` | Software that produced the annotation. |
 | `setCreated(?DateTimeInterface $d)` / `setModified(?DateTimeInterface $d)` | `created`, `modified` | Written in UTC. |
 
 ### 3.8 `Model\ManifestReference` — done
@@ -258,7 +259,7 @@ Each content class's `create()` **requires** the properties that the resource ne
 
 | Class | `type` | Constructor (all arguments required unless shown with a default) | Implements | Extra methods |
 |---|---|---|---|---|
-| `Image` | Image | `create(string $id, string $format, int $width, int $height)` | `Spatial` | `setDimensions(int $w, int $h)` |
+| `Image` | Image | `create(string $id, ?string $format, int $width, int $height)` | `Spatial` | `setDimensions(int $w, int $h)` |
 | `UnsizedImage` | Image | `Image::withoutDimensions(string $id, ?string $format = null)` | — | For thumbnails, logos and annotation bodies whose size is unknown; leave out the format only if it isn't known either (cookbook recipes 0064 and 0234). It's a separate class that isn't `Spatial`, so `Canvas::forContent()` rejects it at type level, and the validator reports an **error** if it's painted with `paint()`. |
 | `UnsizedVideo` | Video | `Video::withoutDimensions(string $id, string $format, float $duration)` | `Temporal` | A video whose size is unknown, on a Canvas with only a duration (cookbook recipe 0015). `setDuration(float)` |
 | `Sound` | Sound | `create(string $id, string $format, float $duration)` | `Temporal` | `setDuration(float)` |
@@ -542,9 +543,9 @@ Starts empty. Every method returns `static`. Labels (`$label`) are `array<lang, 
 |---|---|
 | `ManifestMapper` | `__construct(IdStrategy $ids, MappingConfig $config, MediaResolver $media, ?TermResolver $terms = null, ?RightsResolver $rights = null)`, `map(array $entity): Manifest`, `mapTranslations(array<lang, array> $translations): Manifest`, `hasExternalManifest(array $entity): bool`, `externalManifestUri(array $entity): ?string`, `issues(): list<Violation>` (warnings from the last `map()`, e.g. skipped incomplete media) |
 | `CollectionMapper` | `__construct(IdStrategy $ids, MappingConfig $config, ManifestMapper $members, ?MediaResolver $media = null, ?TermResolver $terms = null)` (`$media`/`$terms` for the collection's own thumbnail and term metadata), `map(array $collection, iterable $members): Collection`, `mapMember(array $entity): ManifestReference` |
-| `AnnotationMappingConfig` — done | `create()`, `item($field)`, `key($field = 'nid')`, `motivation($field)`, `defaultMotivation(?Motivation $m)`, `targetCanvas($field)`, `targetUri($field)`, `targetManifest($field)` (the external manifest, as `partOf`), `selector($value, $type = null)` (with no type field, the type is worked out from the value), `label($fields)`, `body($fields, string $format = 'text/plain')` (format may also be a field), `textChoice(bool $choice = true)` (text in several languages as one `Choice`, as in cookbook recipe 0346), `generator($fields)`, `resources($field, bool $title = true)` (a link field, whose title is the resource's language-neutral `label.none`; with `title: false`, a plain URI field, and a language-neutral name is saved in every `resourceLabel()` language), `resourceGenerator($field)`, `resourceManifest($field)` (the manifest of each resource that is another site's canvas, written as its `partOf`; lined up with `resources()`), `resourceLabel([lang => field])` (the resource's name per language, lined up with `resources()`), `creator($field)`, `created($field)`, `modified($field)`, `rule(Motivation\|string $m, string $label, string $body, string $resources)` (which fields a motivation uses: `UNUSED`, `OPTIONAL_ONE`, `OPTIONAL_MANY`, `REQUIRED_ONE`, `REQUIRED_MANY`; defaults in `DEFAULT_RULES`). `$fields` is `[lang => field]` or one field for text with no language. Planned: `fromArray()`. `rawJson()` was dropped: annotations are stored as fields only. |
+| `AnnotationMappingConfig` — done | `create()`, `item($field)`, `key($field = 'nid')`, `motivation($field)`, `defaultMotivation(?Motivation $m)`, `targetCanvas($field)`, `targetUri($field)`, `targetManifest($field)` (whole external manifest or a canvas's `partOf`), `selector($value, $type = null)` (point values are `x,y`, `x,y,t` or `,,t`), `label($fields)`, `body($fields, string $format = 'text/plain')` (format may also be a field), `textChoice(bool $choice = true)` (text in several languages as one `Choice`, as in cookbook recipe 0346), `generator($fields)`, `annotationGenerator($field)`, `classification($field)`, `bodyPurpose($field)`, `resources($field, bool $title = true)` (a link field, whose title is the resource's language-neutral `label.none`; with `title: false`, a plain URI field, and a language-neutral name is saved in every `resourceLabel()` language), `resourceGenerator($field)`, `resourceManifest($field)`, `resourceFormat($field)`, `resourceLabel([lang => field])` (aligned with `resources()`), `creator($field, $name = null)` (creator URI and optional display name field or closure), `created($field)`, `modified($field)`, `rule(Motivation\|string $m, string $label, string $body, string $resources)` (which fields a motivation uses: `UNUSED`, `OPTIONAL_ONE`, `OPTIONAL_MANY`, `REQUIRED_ONE`, `REQUIRED_MANY`; defaults in `DEFAULT_RULES`). `$fields` is `[lang => field]` or one field for text with no language. Planned: `fromArray()`. |
 | `AnnotationMapper` — done | `__construct(IdStrategy $ids, AnnotationMappingConfig $config)`, `map(array $entity): Annotation`, `mapPages(iterable $entities, string $groupBy = self::GROUP_BY_CANVAS): array<array-key, AnnotationPage>`, `check(array $entity): list<Violation>` (errors for missing or extra values, warnings for fields the motivation doesn't use); constants `GROUP_BY_CANVAS`, `GROUP_BY_MOTIVATION` and `GROUP_BY_ITEM` (one page per item, named `annotations`) |
-| `AnnotationParser` — done | `__construct(IdStrategy $ids, AnnotationMappingConfig $config)`, `parse(array\|string $annotation, int\|string\|null $item = null): array<field, list<array>>`: annotation JSON → field values, for saving. Throws `InvalidResourceException` listing whatever has no field to go in. A format field is always filled, with `AnnotationMappingConfig::DEFAULT_FORMAT` when there is no text, so it can be required. |
+| `AnnotationParser` — done | `__construct(IdStrategy $ids, AnnotationMappingConfig $config)`, `parse(array\|string $annotation, int\|string\|null $item = null, Manifest\|array\|null $manifest = null): array<field, list<array>>` converts annotation JSON to fields. Supply a Manifest or list of canvas IDs to reject targets on unknown canvases. Throws `InvalidResourceException` for unsupported or unmapped input. A format field is always filled, with `AnnotationMappingConfig::DEFAULT_FORMAT` when there is no text. |
 | `ExternalAnnotationPageMapper` | `__construct(IdStrategy $ids, AnnotationMapper $annotations)`, `map(array $item, iterable $annotations, string $name = 'external'): AnnotationPage` |
 
 ---
@@ -570,7 +571,7 @@ Every library exception implements `Exception\IiifException`.
 
 - `__construct(int $maxBytes = 1048576, int $maxDepth = 64, ?int $maxRangeLevels = null)`: positive byte limit, JSON nesting limit between 4 and 512, and optionally how deeply Ranges may nest (a top-level Range is level 1; e.g. 2 for chapters with sections). Deeper Ranges are an error with rule `input-range-levels`.
 - `collection(string|array|stdClass $input): InputResult`: collection listing with Manifest/Collection references.
-- `range(string|array|stdClass $input, ?Manifest $manifest = null): InputResult`: a Range and nested ranges/canvas references.
+- `range(string|array|stdClass $input, ?Manifest $manifest = null): InputResult`: a Range and nested ranges/canvas references, with optional Image thumbnails.
 - `structures(string|array|stdClass $input, ?Manifest $manifest = null): InputResult`: the structures array, optionally checked against a Manifest.
 
 `InputResult` exposes readonly `resource`, `data`, `violations`, plus `isValid(): bool` and `toJson(): string`. Invalid input has no model or cleaned data; serializing it throws LogicException. Successful structures input returns a list of Range models.

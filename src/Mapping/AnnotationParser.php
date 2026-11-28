@@ -4,7 +4,11 @@ declare(strict_types=1);
 
 namespace Pcw\Iiif\Presentation\Mapping;
 
+use Pcw\Iiif\Presentation\Annotation\Motivation;
+use Pcw\Iiif\Presentation\Exception\InvalidArgumentException;
 use Pcw\Iiif\Presentation\Exception\InvalidResourceException;
+use Pcw\Iiif\Presentation\Model\Content\Measure;
+use Pcw\Iiif\Presentation\Model\Manifest;
 use Pcw\Iiif\Presentation\Validation\Violation;
 use Pcw\Iiif\Presentation\Value\LanguageMap;
 
@@ -36,13 +40,14 @@ final class AnnotationParser
 
     /**
      * @param array<string, mixed>|string $annotation the annotation as JSON or decoded JSON
-     * @param string|int|null $item the item being annotated, if the target doesn't say (an external canvas)
+     * @param string|int|null $item the item being annotated, if it cannot be derived from the target URI
+     * @param Manifest|list<string>|null $manifest the item's Manifest or canvas IDs, for target validation
      *
      * @return FieldValues
      *
      * @throws InvalidResourceException listing everything that cannot be stored
      */
-    public function parse(array|string $annotation, string|int|null $item = null): array
+    public function parse(array|string $annotation, string|int|null $item = null, Manifest|array|null $manifest = null): array
     {
         $this->problems = [];
         if (is_string($annotation)) {
@@ -59,7 +64,7 @@ final class AnnotationParser
         $fields = [];
         $this->blank($fields);
         // id, creator and the dates are the site's to set, so they are accepted and replaced.
-        $this->unknown($annotation, ['@context', 'id', 'type', 'motivation', 'label', 'body', 'target', 'creator', 'created', 'modified'], '');
+        $this->unknown($annotation, ['@context', 'id', 'type', 'motivation', 'label', 'body', 'target', 'creator', 'created', 'modified', 'generator'], '');
 
         $motivations = self::list($annotation['motivation'] ?? null);
         $motivation = null;
@@ -70,7 +75,15 @@ final class AnnotationParser
             $this->set($fields, $this->config->getMotivation(), [['value' => $motivation]], 'motivation');
         }
 
-        $this->target($fields, $annotation['target'] ?? null, $item === null ? null : (string) $item);
+        if (isset($annotation['generator'])) {
+            $generator = self::generator($annotation['generator']);
+            if ($generator === null || trim($generator) === '') {
+                $this->problems[] = Violation::error('generator', 'Expected a software name or id', 'parse-generator');
+            } else {
+                $this->set($fields, $this->config->getAnnotationGenerator(), [['value' => $generator]], 'generator');
+            }
+        }
+        $this->target($fields, $annotation['target'] ?? null, $item === null ? null : (string) $item, $manifest);
         $this->label($fields, $annotation['label'] ?? null);
         $this->bodies($fields, self::list($annotation['body'] ?? null), $motivation);
 
@@ -91,7 +104,9 @@ final class AnnotationParser
             $config->getItem(), $config->getMotivation(), $config->getTargetCanvas(), $config->getTargetUri(),
             $config->getTargetManifest(), $config->getSelectorType(), $config->getSelectorValue(),
             ...array_values($config->getLabel()), ...array_values($config->getBody()), ...array_values($config->getGenerator()),
-            $config->getResources(), $config->getResourceGenerator(), $config->getResourceManifest(), ...array_values($config->getResourceLabel()),
+            $config->getAnnotationGenerator(), $config->getClassification(), $config->getBodyPurpose(),
+            $config->getResources(), $config->getResourceGenerator(), $config->getResourceManifest(), $config->getResourceFormat(),
+            ...array_values($config->getResourceLabel()),
             $config->isFormatField() ? $config->getFormat() : null,
         ];
         foreach ($specs as $spec) {
@@ -103,8 +118,9 @@ final class AnnotationParser
 
     /**
      * @param FieldValues $fields
+     * @param Manifest|list<string>|null $manifest
      */
-    private function target(array &$fields, mixed $target, ?string $item): void
+    private function target(array &$fields, mixed $target, ?string $item, Manifest|array|null $manifest): void
     {
         $targets = self::list($target);
         if (count($targets) !== 1) {
@@ -146,18 +162,39 @@ final class AnnotationParser
 
         $manifestItem = $this->ids->parseManifest($source);
         $canvas = $this->ids->parseCanvas($source);
-        if ($manifestItem !== null || $sourceType === 'Manifest') {
+        if ($manifestItem !== null || $sourceType === 'Manifest' || ($sourceType === null && $manifest instanceof Manifest && $source === $manifest->getId())) {
             if ($selector !== null) {
                 $this->problems[] = Violation::error('target.selector', 'A selector needs a canvas to select from', 'parse-selector');
             }
-            $item = $manifestItem === null ? $item : $this->sameItem($item, $manifestItem);
-        } elseif ($canvas !== null) {
-            $item = $this->sameItem($item, $canvas['item']);
-            $this->set($fields, $this->config->getTargetCanvas(), [['value' => $canvas['key']]], 'target');
+            if ($manifest instanceof Manifest && $source !== $manifest->getId()) {
+                $this->problems[] = Violation::error('target', sprintf('The target is not the manifest "%s"', $manifest->getId()), 'parse-target-manifest');
+            }
+            if ($manifestItem !== null) {
+                $item = $this->sameItem($item, $manifestItem);
+            } else {
+                $this->set($fields, $this->config->getTargetManifest(), [['value' => $source]], 'target');
+            }
         } else {
-            $this->set($fields, $this->config->getTargetUri(), [['value' => $source]], 'target');
-            if ($partOf !== null && is_string($this->config->getTargetManifest())) {
-                $this->set($fields, $this->config->getTargetManifest(), [['value' => $partOf]], 'target.source.partOf');
+            $hasCanvas = match (true) {
+                $manifest instanceof Manifest => $manifest->canvas($source) !== null,
+                is_array($manifest) => in_array($source, $manifest, true),
+                default => true,
+            };
+            if (!$hasCanvas) {
+                $this->problems[] = Violation::error('target', sprintf('Canvas "%s" is not in the item\'s manifest', $source), 'parse-target-canvas');
+            }
+            if ($manifest instanceof Manifest && $partOf !== null && $partOf !== $manifest->getId()) {
+                $this->problems[] = Violation::error('target.source.partOf', sprintf('The canvas does not belong to manifest "%s"', $partOf), 'parse-target-manifest');
+            }
+            if ($canvas !== null) {
+                $item = $this->sameItem($item, $canvas['item']);
+                $this->set($fields, $this->config->getTargetCanvas(), [['value' => $canvas['key']]], 'target');
+            } else {
+                $this->set($fields, $this->config->getTargetUri(), [['value' => $source]], 'target');
+                $partOf ??= $manifest instanceof Manifest ? $manifest->getId() : null;
+                if ($partOf !== null && is_string($this->config->getTargetManifest())) {
+                    $this->set($fields, $this->config->getTargetManifest(), [['value' => $partOf]], 'target.source.partOf');
+                }
             }
         }
         if ($item === null) {
@@ -214,7 +251,11 @@ final class AnnotationParser
         $generators = [];
         $resourceGenerators = [];
         $resourceManifests = [];
+        $resourceFormats = [];
         $formatGiven = false;
+        $purposeSpec = $this->config->getBodyPurpose();
+        $firstText = true;
+        $textPurpose = null;
         /** @var list<array<string, string>> $resourceNames language => name, per resource */
         $resourceNames = [];
         // A Choice of texts in different languages (IIIF Cookbook recipe 0346) is stored like
@@ -237,26 +278,53 @@ final class AnnotationParser
 
         foreach ($expanded as $path => $body) {
             $type = is_array($body) ? ($body['type'] ?? null) : null;
-            if (!is_array($body) || !in_array($type, ['TextualBody', 'SpecificResource'], true)) {
-                $this->problems[] = Violation::error($path, sprintf('A body of type %s cannot be stored; use TextualBody or SpecificResource', is_string($type) ? $type : 'untyped'), 'parse-body');
+            if (!is_array($body) || !in_array($type, ['TextualBody', 'SpecificResource', 'Text'], true)) {
+                $this->problems[] = Violation::error($path, sprintf('A body of type %s cannot be stored; use TextualBody, SpecificResource or Text', is_string($type) ? $type : 'untyped'), 'parse-body');
                 continue;
             }
             $generator = self::generator($body['generator'] ?? null);
-            // A body's purpose is written from the motivation, so only that one can be kept.
             $purpose = $body['purpose'] ?? null;
-            if ($purpose !== null && $purpose !== $motivation) {
+            if ($type === 'TextualBody' && $purpose === Motivation::Classifying->value
+                && ($purpose !== $motivation || $this->config->getClassification() !== null)) {
+                $this->classification($fields, $body, $path);
+                continue;
+            }
+            if ($purpose !== null && $purpose !== $motivation && ($type !== 'TextualBody' || $purposeSpec === null)) {
                 $this->problems[] = Violation::error($path . '.purpose', sprintf('A "%s" purpose cannot be stored on a %s annotation', is_string($purpose) ? $purpose : 'list of', $motivation ?? 'this'), 'parse-purpose');
             }
 
-            if ($type === 'SpecificResource') {
-                $this->unknown($body, ['id', 'type', 'source', 'purpose', 'selector', 'label', 'generator'], $path);
-                if (is_array($body['source'] ?? null)) {
-                    $this->unknown($body['source'], ['id', 'type', 'partOf'], $path . '.source');
+            if ($type === 'SpecificResource' || $type === 'Text') {
+                $sourceObject = $body['source'] ?? null;
+                if ($type === 'Text') {
+                    $this->unknown($body, ['id', 'type', 'format', 'purpose', 'label', 'generator'], $path);
+                    $sourceObject = $body;
+                } else {
+                    $this->unknown($body, ['id', 'type', 'source', 'purpose', 'selector', 'label', 'generator'], $path);
+                    if (is_array($sourceObject)) {
+                        $this->unknown($sourceObject, ($sourceObject['type'] ?? null) === 'Text' ? ['id', 'type', 'format'] : ['id', 'type', 'partOf'], $path . '.source');
+                    }
                 }
-                [$source, , $partOf] = self::reference($body['source'] ?? null);
-                if ($source === null) {
+                [$source, $sourceType, $partOf] = self::reference($sourceObject);
+                if ($source === null || $source === '') {
                     $this->problems[] = Violation::error($path . '.source', 'The resource has no source', 'parse-body');
                     continue;
+                }
+                $formatPath = $path . ($type === 'Text' ? '.format' : '.source.format');
+                $format = $sourceType === 'Text' && is_array($sourceObject) ? ($sourceObject['format'] ?? null) : null;
+                if ($format !== null) {
+                    if (!is_string($format)) {
+                        $this->problems[] = Violation::error($formatPath, 'Expected a media type string', 'parse-format');
+                        $format = null;
+                    } else {
+                        try {
+                            Measure::mediaType('Text', $format);
+                        } catch (InvalidArgumentException $e) {
+                            $this->problems[] = Violation::error($formatPath, $e->getMessage(), 'parse-format');
+                        }
+                        if (!is_string($this->config->getResourceFormat())) {
+                            $this->problems[] = Violation::error($formatPath, 'There is no field for the format of a linked Text resource', 'parse-field');
+                        }
+                    }
                 }
                 // A canvas of this site's gets its manifest from its ID; another site's is kept.
                 $manifest = $partOf !== null && $this->ids->parseCanvas($source) === null ? $partOf : null;
@@ -264,11 +332,12 @@ final class AnnotationParser
                     $this->problems[] = Violation::error($path . '.source.partOf', 'There is no field for the manifest of a linked canvas', 'parse-field');
                 }
                 $resourceManifests[] = $manifest;
+                $resourceFormats[] = $format;
                 $selector = self::list($body['selector'] ?? null)[0] ?? null;
-                if (is_array($selector) && ($selector['type'] ?? null) === 'FragmentSelector' && is_string($selector['value'] ?? null)) {
+                if ($format === null && is_array($selector) && ($selector['type'] ?? null) === 'FragmentSelector' && is_string($selector['value'] ?? null)) {
                     $source .= '#' . $selector['value'];
                 } elseif ($selector !== null) {
-                    $this->problems[] = Violation::error($path . '.selector', 'Only a media fragment can be stored on a resource', 'parse-selector');
+                    $this->problems[] = Violation::error($path . '.selector', 'Only media fragments on unformatted resources can be stored', 'parse-selector');
                 }
                 $names = $this->resourceNames($body['label'] ?? null, $path . '.label');
                 if ($this->config->hasResourceTitle()) {
@@ -290,6 +359,19 @@ final class AnnotationParser
             }
 
             $this->unknown($body, ['id', 'type', 'value', 'language', 'format', 'purpose', 'generator'], $path);
+            if ($purposeSpec !== null) {
+                if ($purpose !== null && (!is_string($purpose) || trim($purpose) === '')) {
+                    $this->problems[] = Violation::error($path . '.purpose', 'Expected a single purpose string', 'parse-purpose');
+                } elseif ($firstText) {
+                    $textPurpose = $purpose;
+                    if ($purpose !== null) {
+                        $this->set($fields, $purposeSpec, [['value' => $purpose]], $path . '.purpose');
+                    }
+                } elseif ($purpose !== $textPurpose) {
+                    $this->problems[] = Violation::error($path . '.purpose', 'All main text bodies must have the same purpose', 'parse-purpose');
+                }
+                $firstText = false;
+            }
             $value = $body['value'] ?? null;
             if (!is_string($value) || $value === '') {
                 $this->problems[] = Violation::error($path . '.value', 'A TextualBody needs a value', 'parse-body');
@@ -347,6 +429,9 @@ final class AnnotationParser
         if (array_filter($resourceManifests) !== [] && is_string($this->config->getResourceManifest())) {
             $this->set($fields, $this->config->getResourceManifest(), array_map(static fn (?string $m): array => ['value' => $m ?? ''], $resourceManifests), 'body.source.partOf');
         }
+        if (array_filter($resourceFormats) !== [] && is_string($this->config->getResourceFormat())) {
+            $this->set($fields, $this->config->getResourceFormat(), array_map(static fn (?string $f): array => ['value' => $f ?? ''], $resourceFormats), 'body.format');
+        }
         // A format field is always filled, also when there is no text (an identification, a
         // highlight with no reason), so it can be a required field.
         if ($this->config->isFormatField() && !$formatGiven) {
@@ -358,6 +443,25 @@ final class AnnotationParser
             if (array_filter($values) !== []) {
                 $this->set($fields, $spec, array_map(static fn (string $v): array => ['value' => $v], $values), 'body.label.' . $language);
             }
+        }
+    }
+
+    /**
+     * @param FieldValues $fields
+     * @param array<string, mixed> $body
+     */
+    private function classification(array &$fields, array $body, string $path): void
+    {
+        $this->unknown($body, ['id', 'type', 'value', 'language', 'format', 'purpose'], $path);
+        if (!in_array(self::list($body['language'] ?? null), [[], [LanguageMap::NONE]], true)
+            || ($body['format'] ?? AnnotationMappingConfig::DEFAULT_FORMAT) !== AnnotationMappingConfig::DEFAULT_FORMAT) {
+            $this->problems[] = Violation::error($path, 'A classification must be plain text without a language', 'parse-classification');
+        }
+        $value = $body['value'] ?? null;
+        if (!is_string($value) || $value === '') {
+            $this->problems[] = Violation::error($path . '.value', 'A classification needs a value', 'parse-body');
+        } else {
+            $this->append($fields, $this->config->getClassification(), ['value' => $value], $path);
         }
     }
 
@@ -408,9 +512,34 @@ final class AnnotationParser
         return match (true) {
             $type === 'FragmentSelector' && is_string($value) => ['fragment', $value],
             $type === 'SvgSelector' && is_string($value) => ['svg', $value],
-            $type === 'PointSelector' && is_int($selector['x'] ?? null) && is_int($selector['y'] ?? null) => ['point', $selector['x'] . ',' . $selector['y']],
+            $type === 'PointSelector' && is_array($selector) => $this->point($selector),
             default => $this->unknownSelector($type),
         };
+    }
+
+    /**
+     * @param array<string, mixed> $selector
+     *
+     * @return array{0: string, 1: string}|null
+     */
+    private function point(array $selector): ?array
+    {
+        $this->unknown($selector, ['type', 'x', 'y', 't'], 'target.selector');
+        $x = $selector['x'] ?? null;
+        $y = $selector['y'] ?? null;
+        $t = $selector['t'] ?? null;
+        $hasPosition = is_int($x) && is_int($y) && $x >= 0 && $y >= 0;
+        $hasTime = (is_int($t) || is_float($t)) && is_finite($t) && $t >= 0;
+        if ((!$hasPosition && ($x !== null || $y !== null)) || (!$hasTime && $t !== null) || (!$hasPosition && !$hasTime)) {
+            $this->problems[] = Violation::error('target.selector', 'A PointSelector needs nonnegative integer x and y, a nonnegative numeric t, or both', 'parse-selector');
+
+            return null;
+        }
+
+        $position = $hasPosition ? $x . ',' . $y : ',';
+        $time = $hasTime ? ',' . json_encode($t == 0 ? 0 : $t, JSON_THROW_ON_ERROR) : '';
+
+        return ['point', $position . $time];
     }
 
     private function unknownSelector(mixed $type): null

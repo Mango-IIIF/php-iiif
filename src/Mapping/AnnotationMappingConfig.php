@@ -81,21 +81,31 @@ final class AnnotationMappingConfig
     private array $label = [];
     /** @var LanguageSpec */
     private array $body = [];
+    /** @var FieldSpec|null */
+    private string|\Closure|null $bodyPurpose = null;
     private string $format = self::DEFAULT_FORMAT;
     private bool $textChoice = false;
     /** @var LanguageSpec */
     private array $generator = [];
+    /** @var FieldSpec|null */
+    private string|\Closure|null $annotationGenerator = null;
+    /** @var FieldSpec|null */
+    private string|\Closure|null $classification = null;
     /** @var FieldSpec|null */
     private string|\Closure|null $resources = null;
     /** @var FieldSpec|null */
     private string|\Closure|null $resourceGenerator = null;
     /** @var FieldSpec|null */
     private string|\Closure|null $resourceManifest = null;
+    /** @var FieldSpec|null */
+    private string|\Closure|null $resourceFormat = null;
     /** @var LanguageSpec */
     private array $resourceLabel = [];
     private bool $resourceTitle = true;
     /** @var FieldSpec|null */
     private string|\Closure|null $creator = null;
+    /** @var FieldSpec|null */
+    private string|\Closure|null $creatorName = null;
     /** @var FieldSpec|null */
     private string|\Closure|null $created = null;
     /** @var FieldSpec|null */
@@ -178,7 +188,8 @@ final class AnnotationMappingConfig
     }
 
     /**
-     * The manifest a targetUri() canvas belongs to, written as its `partOf`.
+     * An external Manifest URI. With a targetUri() canvas it is written as its `partOf`.
+     * With neither a canvas key nor a canvas URI, it is the target itself.
      *
      * @param FieldSpec $spec
      */
@@ -190,8 +201,8 @@ final class AnnotationMappingConfig
     }
 
     /**
-     * The part of the canvas: "xywh=…" or "t=…" (a fragment), "<svg…>" (an SVG shape) or "x,y"
-     * (a point).
+     * The part of the canvas: "xywh=…" or "t=…" (a fragment), "<svg…>" (an SVG shape),
+     * or "x,y", "x,y,t" or ",,t" (a point).
      *
      * With no $type field, the type is worked out from the value. A $type field holds "fragment",
      * "svg" or "point", for sites that store the two separately.
@@ -332,10 +343,52 @@ final class AnnotationMappingConfig
 
     /**
      * @param FieldSpec $spec the creator's URI
+     * @param FieldSpec|null $name the creator's display name
      */
-    public function creator(string|\Closure $spec): self
+    public function creator(string|\Closure $spec, string|\Closure|null $name = null): self
     {
         $this->creator = $spec;
+        $this->creatorName = $name;
+
+        return $this;
+    }
+
+    /**
+     * @param FieldSpec $spec the name of the software that generated the annotation as a whole
+     */
+    public function annotationGenerator(string|\Closure $spec): self
+    {
+        $this->annotationGenerator = $spec;
+
+        return $this;
+    }
+
+    /**
+     * @param FieldSpec $spec an explicit purpose shared by the main text bodies
+     */
+    public function bodyPurpose(string|\Closure $spec): self
+    {
+        $this->bodyPurpose = $spec;
+
+        return $this;
+    }
+
+    /**
+     * @param FieldSpec $spec plain, language-neutral classification text in a separate body
+     */
+    public function classification(string|\Closure $spec): self
+    {
+        $this->classification = $spec;
+
+        return $this;
+    }
+
+    /**
+     * @param FieldSpec $spec media types of linked Text resources, aligned with resources()
+     */
+    public function resourceFormat(string|\Closure $spec): self
+    {
+        $this->resourceFormat = $spec;
 
         return $this;
     }
@@ -508,6 +561,36 @@ final class AnnotationMappingConfig
     public function getCreator(): string|\Closure|null
     {
         return $this->creator;
+    }
+
+    /** @return FieldSpec|null */
+    public function getCreatorName(): string|\Closure|null
+    {
+        return $this->creatorName;
+    }
+
+    /** @return FieldSpec|null */
+    public function getAnnotationGenerator(): string|\Closure|null
+    {
+        return $this->annotationGenerator;
+    }
+
+    /** @return FieldSpec|null */
+    public function getBodyPurpose(): string|\Closure|null
+    {
+        return $this->bodyPurpose;
+    }
+
+    /** @return FieldSpec|null */
+    public function getClassification(): string|\Closure|null
+    {
+        return $this->classification;
+    }
+
+    /** @return FieldSpec|null */
+    public function getResourceFormat(): string|\Closure|null
+    {
+        return $this->resourceFormat;
     }
 
     /** @return FieldSpec|null */

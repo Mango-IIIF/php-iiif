@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Pcw\Iiif\Presentation\Mapping;
 
-use Pcw\Iiif\Presentation\Annotation\Body\Body;
+use Pcw\Iiif\Presentation\Annotation\Agent;
 use Pcw\Iiif\Presentation\Annotation\Body\TextualBody;
 use Pcw\Iiif\Presentation\Annotation\Motivation;
 use Pcw\Iiif\Presentation\Annotation\Selector\FragmentSelector;
@@ -17,6 +17,7 @@ use Pcw\Iiif\Presentation\Exception\InvalidArgumentException;
 use Pcw\Iiif\Presentation\Model\Annotation;
 use Pcw\Iiif\Presentation\Model\AnnotationPage;
 use Pcw\Iiif\Presentation\Model\Content\Choice;
+use Pcw\Iiif\Presentation\Model\Content\Text;
 use Pcw\Iiif\Presentation\Model\Reference;
 use Pcw\Iiif\Presentation\Validation\Violation;
 use Pcw\Iiif\Presentation\Value\LanguageMap;
@@ -34,6 +35,9 @@ final class AnnotationMapper
     public const GROUP_BY_CANVAS = 'canvas';
     public const GROUP_BY_MOTIVATION = 'motivation';
     public const GROUP_BY_ITEM = 'item';
+
+    private const SECONDS_PATTERN = '[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?';
+    private const POINT_PATTERN = '/^(?:(\d+),(\d+)(?:,(' . self::SECONDS_PATTERN . '))?|,,(' . self::SECONDS_PATTERN . '))$/D';
 
     public function __construct(
         private readonly IdStrategy $ids,
@@ -75,6 +79,12 @@ final class AnnotationMapper
                 }
             }
         }
+        $classification = $this->config->getClassification();
+        if ($classification !== null) {
+            foreach (FieldReader::values($entity, $classification) as $value) {
+                $annotation->addBody(TextualBody::create((string) $value)->setPurpose(Motivation::Classifying));
+            }
+        }
         if ($rule['resources'] !== AnnotationMappingConfig::UNUSED) {
             foreach ($this->resourceBodies($entity, Motivation::tryFrom($motivation)) as $body) {
                 $annotation->addBody($body);
@@ -82,8 +92,14 @@ final class AnnotationMapper
         }
         $annotation->setTarget($this->target($entity, $item));
 
-        $creator = $this->config->getCreator();
-        $annotation->setCreator($creator === null ? null : FieldReader::string($entity, $creator));
+        $creator = self::first($entity, $this->config->getCreator());
+        if ($creator !== null) {
+            $annotation->setCreator(Agent::person($creator, self::first($entity, $this->config->getCreatorName())));
+        }
+        $generator = self::first($entity, $this->config->getAnnotationGenerator());
+        if ($generator !== null) {
+            $annotation->setGenerator(Software::create($generator));
+        }
         $created = self::date($entity, $this->config->getCreated());
         $modified = self::date($entity, $this->config->getModified());
         $annotation->setCreated($created);
@@ -93,7 +109,7 @@ final class AnnotationMapper
     }
 
     /**
-     * Annotations grouped into pages, keyed by canvas id (the manifest id for whole-item
+     * Annotations grouped into pages, keyed by canvas id (the target manifest id for whole-manifest
      * annotations), by motivation, or by item (one page with all of an item's annotations, keyed by
      * the item). Page ids come from IdStrategy::annotationPage(), named after the canvas key
      * ("manifest" for the whole item, "external" for an external canvas), the motivation, or
@@ -191,7 +207,7 @@ final class AnnotationMapper
         $links = $resources === null ? [] : FieldReader::links($entity, $resources);
         array_push($violations, ...self::checkCount(count($links), $rule['resources'], self::name($resources), 'resource', $motivation));
         // Fields lined up with the resources: generators, and names in each language.
-        $alignedSpecs = ['resource generators' => $config->getResourceGenerator(), 'resource manifests' => $config->getResourceManifest()];
+        $alignedSpecs = ['resource generators' => $config->getResourceGenerator(), 'resource manifests' => $config->getResourceManifest(), 'resource formats' => $config->getResourceFormat()];
         foreach ($config->getResourceLabel() as $language => $spec) {
             $alignedSpecs["resource names in $language"] = $spec;
         }
@@ -235,8 +251,7 @@ final class AnnotationMapper
     /**
      * @param array<string, mixed> $entity
      *
-     * Text bodies carry no purpose: the motivation says what they are, as in the IIIF Cookbook's
-     * tagging and commenting recipes.
+     * The motivation describes the text unless a separate body purpose is stored.
      *
      * @return list<TextualBody>
      */
@@ -247,6 +262,7 @@ final class AnnotationMapper
             $format = FieldReader::string($entity, $format) ?? AnnotationMappingConfig::DEFAULT_FORMAT;
         }
         $generators = $this->config->getGenerator();
+        $purpose = self::first($entity, $this->config->getBodyPurpose());
 
         $bodies = [];
         foreach ($this->config->getBody() as $language => $spec) {
@@ -255,6 +271,7 @@ final class AnnotationMapper
             $generator = $generatorSpec === null ? null : FieldReader::string($entity, $generatorSpec);
             foreach (FieldReader::values($entity, $spec) as $value) {
                 $bodies[] = TextualBody::create((string) $value, $language === LanguageMap::NONE ? null : $language, $format)
+                    ->setPurpose($purpose)
                     ->setGenerator($generator === null ? null : Software::create($generator));
             }
         }
@@ -277,13 +294,16 @@ final class AnnotationMapper
         $generators = $generatorSpec === null ? [] : FieldReader::aligned($entity, $generatorSpec);
         $manifestSpec = $this->config->getResourceManifest();
         $manifests = $manifestSpec === null ? [] : FieldReader::aligned($entity, $manifestSpec);
+        $formatSpec = $this->config->getResourceFormat();
+        $formats = $formatSpec === null ? [] : FieldReader::aligned($entity, $formatSpec);
         $names = array_map(static fn (string|\Closure $spec): array => FieldReader::aligned($entity, $spec), $this->config->getResourceLabel());
         // Identifying says which entity is meant; a link or a tag's entity needs no purpose (recipes 0022, 0258).
         $purpose = $motivation === Motivation::Identifying ? $motivation : null;
 
         $bodies = [];
         foreach (FieldReader::links($entity, $resources) as $i => $link) {
-            [$uri, $fragment] = self::splitMediaFragment($link['uri']);
+            $format = $formats[$i] ?? null;
+            [$uri, $fragment] = $format === null ? self::splitMediaFragment($link['uri']) : [$link['uri'], null];
             $canvas = $this->ids->parseCanvas($uri);
             $label = [LanguageMap::NONE => $this->config->hasResourceTitle() ? $link['title'] : null];
             foreach ($names as $language => $values) {
@@ -292,7 +312,8 @@ final class AnnotationMapper
             $label = LanguageMap::from($label);
             // A canvas of this site's has a known manifest; another site's canvas needs one stored.
             $manifest = $canvas !== null ? $this->ids->manifest($canvas['item']) : (isset($manifests[$i]) ? (string) $manifests[$i] : null);
-            $body = SpecificResource::create($manifest === null ? $uri : Reference::canvas($uri, $manifest))
+            $source = $format !== null ? Text::create($uri, (string) $format) : ($manifest === null ? $uri : Reference::canvas($uri, $manifest));
+            $body = SpecificResource::create($source)
                 ->setPurpose($purpose)
                 ->setLabel($label->isEmpty() ? null : $label);
             if ($fragment !== null) {
@@ -316,13 +337,14 @@ final class AnnotationMapper
         $config = $this->config;
         $key = self::first($entity, $config->getTargetCanvas());
         $uri = self::first($entity, $config->getTargetUri());
+        $manifest = self::first($entity, $config->getTargetManifest());
         if ($key === null && $uri === null) {
-            return Reference::create($this->ids->manifest($item), 'Manifest');
+            return Reference::create($manifest ?? $this->ids->manifest($item), 'Manifest');
         }
 
         $canvas = $key !== null
             ? Reference::canvas($this->ids->canvas($item, $key), $this->ids->manifest($item))
-            : Reference::canvas((string) $uri, self::first($entity, $config->getTargetManifest()));
+            : Reference::canvas((string) $uri, $manifest);
 
         $type = self::first($entity, $config->getSelectorType());
         $value = self::first($entity, $config->getSelectorValue());
@@ -346,7 +368,9 @@ final class AnnotationMapper
         }
         $uri = self::first($entity, $this->config->getTargetUri());
 
-        return $uri !== null ? [$uri, 'external'] : [$this->ids->manifest($item), 'manifest'];
+        $manifest = self::first($entity, $this->config->getTargetManifest());
+
+        return $uri !== null ? [$uri, 'external'] : [$manifest ?? $this->ids->manifest($item), 'manifest'];
     }
 
     /**
@@ -356,18 +380,30 @@ final class AnnotationMapper
     {
         $type ??= match (true) {
             str_starts_with(ltrim($value), '<') => 'svg',
-            preg_match('/^\d+,\d+$/', $value) === 1 => 'point',
+            preg_match(self::POINT_PATTERN, $value) === 1 => 'point',
             default => 'fragment',
         };
 
         return match ($type) {
             'fragment' => FragmentSelector::fromValue($value),
             'svg' => SvgSelector::create($value),
-            'point' => preg_match('/^(\d+),(\d+)$/', $value, $m) === 1
-                ? PointSelector::xy((int) $m[1], (int) $m[2])
-                : throw new InvalidArgumentException(sprintf('A point selector must be "x,y", "%s" given', $value)),
+            'point' => self::point($value),
             default => throw new InvalidArgumentException(sprintf('Unknown selector type "%s"; use fragment, svg or point', $type)),
         };
+    }
+
+    private static function point(string $value): PointSelector
+    {
+        if (preg_match(self::POINT_PATTERN, $value, $parts, PREG_UNMATCHED_AS_NULL) !== 1) {
+            throw new InvalidArgumentException(sprintf('A point selector must be "x,y", "x,y,t" or ",,t", "%s" given', $value));
+        }
+        $time = $parts[3] ?? $parts[4] ?? null;
+
+        return PointSelector::create(
+            $parts[1] === null ? null : (int) $parts[1],
+            $parts[2] === null ? null : (int) $parts[2],
+            $time === null ? null : (float) $time,
+        );
     }
 
     /**

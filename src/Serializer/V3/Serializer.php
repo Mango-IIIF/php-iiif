@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Pcw\Iiif\Presentation\Serializer\V3;
 
+use Pcw\Iiif\Presentation\Annotation\Agent as CreatorAgent;
 use Pcw\Iiif\Presentation\Annotation\Body\Body;
 use Pcw\Iiif\Presentation\Annotation\Body\TextualBody;
 use Pcw\Iiif\Presentation\Annotation\Motivation;
@@ -341,6 +342,7 @@ final class Serializer implements SerializerInterface
             $annotation->getTargets(),
         );
         $stylesheet = $annotation->getStylesheet();
+        $creator = $annotation->getCreator();
 
         return self::compact([
             ...$this->descriptive($annotation),
@@ -348,7 +350,10 @@ final class Serializer implements SerializerInterface
             'timeMode' => $annotation->getTimeMode()?->value,
             'created' => $annotation->getCreated()?->format('Y-m-d\TH:i:s\Z'),
             'modified' => $annotation->getModified()?->format('Y-m-d\TH:i:s\Z'),
-            'creator' => $annotation->getCreator(),
+            'creator' => $creator instanceof CreatorAgent
+                ? self::compact(['id' => $creator->id, 'type' => 'Person', 'name' => $creator->name])
+                : $creator,
+            'generator' => self::software($annotation->getGenerator()),
             'stylesheet' => $stylesheet !== null && $annotation->isStylesheetInline() ? ['type' => 'CssStylesheet', 'value' => $stylesheet] : $stylesheet,
             'body' => self::oneOrMany($bodies),
             'target' => self::oneOrMany($targets),

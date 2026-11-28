@@ -7,6 +7,7 @@ namespace Pcw\Iiif\Presentation\Input;
 use Pcw\Iiif\Presentation\Exception\InvalidArgumentException;
 use Pcw\Iiif\Presentation\Model\CanvasSegment;
 use Pcw\Iiif\Presentation\Model\Collection;
+use Pcw\Iiif\Presentation\Model\Content\Image;
 use Pcw\Iiif\Presentation\Model\Manifest;
 use Pcw\Iiif\Presentation\Model\ManifestReference;
 use Pcw\Iiif\Presentation\Model\Range;
@@ -124,7 +125,11 @@ final class PresentationInput
             $this->fail($path, sprintf('Ranges can be nested at most %d level%s deep', $this->maxRangeLevels, $this->maxRangeLevels === 1 ? '' : 's'), 'input-range-levels');
         }
         $object = $this->object($value, $path);
-        $this->keys($object, ['@context', 'id', 'type', 'label', 'summary', 'metadata', 'requiredStatement', 'rights', 'behavior', 'items'], $path);
+        $keys = ['@context', 'id', 'type', 'label', 'summary', 'metadata', 'requiredStatement', 'rights', 'behavior', 'items'];
+        if ($type === 'Range') {
+            $keys[] = 'thumbnail';
+        }
+        $this->keys($object, $keys, $path);
         if (property_exists($object, '@context') && $object->{'@context'} !== self::CONTEXT) {
             $this->fail($this->at($path, '@context'), 'Only the IIIF Presentation 3 context is supported');
         }
@@ -134,6 +139,11 @@ final class PresentationInput
         $id = $this->uri($object->id ?? null, $this->at($path, 'id'));
         $label = property_exists($object, 'label') ? $this->language($object->label, $this->at($path, 'label')) : null;
         $resource = $type === 'Collection' ? Collection::create($id, $label) : Range::create($id, $label);
+        if ($resource instanceof Range && property_exists($object, 'thumbnail')) {
+            foreach ($this->list($object->thumbnail, $this->at($path, 'thumbnail')) as $i => $thumbnail) {
+                $this->addThumbnail($resource, $thumbnail, $this->at($path, "thumbnail[$i]"));
+            }
+        }
         if (property_exists($object, 'summary')) {
             $resource->setSummary($this->language($object->summary, $this->at($path, 'summary')));
         }
@@ -199,6 +209,41 @@ final class PresentationInput
             }
         }
         return $resource;
+    }
+
+    private function addThumbnail(Range $resource, mixed $value, string $path): void
+    {
+        $image = $this->object($value, $path);
+        $this->keys($image, ['id', 'type', 'format', 'width', 'height', 'label'], $path);
+        if (($image->type ?? null) !== 'Image') {
+            $this->fail($this->at($path, 'type'), 'Expected an Image thumbnail');
+        }
+        $id = $this->uri($image->id ?? null, $this->at($path, 'id'));
+        $format = $image->format ?? null;
+        if (property_exists($image, 'format') && !is_string($format)) {
+            $this->fail($this->at($path, 'format'), 'Expected a media type string');
+        }
+        $size = [];
+        if (property_exists($image, 'width') || property_exists($image, 'height')) {
+            foreach (['width', 'height'] as $dimension) {
+                $pixels = $image->{$dimension} ?? null;
+                if (!is_int($pixels) || $pixels < 1) {
+                    $this->fail($this->at($path, $dimension), 'Expected a positive integer');
+                }
+                $size[$dimension] = $pixels;
+            }
+        }
+        try {
+            $thumbnail = $size === []
+                ? Image::withoutDimensions($id, $format)
+                : Image::create($id, $format, $size['width'], $size['height']);
+        } catch (InvalidArgumentException $e) {
+            $this->fail($this->at($path, 'format'), $e->getMessage());
+        }
+        if (property_exists($image, 'label')) {
+            $thumbnail->setLabel($this->language($image->label, $this->at($path, 'label')));
+        }
+        $resource->addThumbnail($thumbnail);
     }
 
     private function segment(string $id, string $path): CanvasSegment

@@ -1017,8 +1017,8 @@ $annotationConfig = AnnotationMappingConfig::create()
     ->targetCanvas('field_canvas_key')                // the canvas key; leave empty for the whole item.
                                                       // A reference to a file? Name its property: 'field_canvas_key.target_id'
     ->targetUri('field_target_uri')                   // or a canvas URI in an external manifest…
-    ->targetManifest(fn (array $e) => $myExternalManifest($e))   // …and that manifest, written as its partOf
-    ->selector('field_selector')                      // "xywh=…", "t=…", "<svg…>" or "x,y"; the type comes from the value, or keep it in its own field: type: 'field_selector_type'
+    ->targetManifest('field_target_manifest')         // external manifest URI, as partOf or as the whole target
+    ->selector('field_selector')                      // a fragment, SVG or a point ("x,y", "x,y,t" or ",,t")
     ->label(['en' => 'field_label_en', 'cy' => 'field_label_cy'])            // the annotation's label (a note's title)
     ->body(['en' => 'field_body_en', 'cy' => 'field_body_cy'], format: 'text/plain')   // one TextualBody per value; or one field: ->body('body')
     ->textChoice()                                    // text in several languages as one Choice, so viewers show one (cookbook recipe 0346)
@@ -1028,7 +1028,7 @@ $annotationConfig = AnnotationMappingConfig::create()
     ->resourceGenerator('field_resource_generator')   // the AI model per resource, lined up with resources()
     ->resourceManifest('field_resource_manifest')     // for a link to another site's canvas: its manifest, written as partOf
     ->resourceLabel(['en' => 'field_resource_title_en', 'cy' => 'field_resource_title_cy'])   // names per language, lined up too
-    ->creator(fn (array $e) => 'https://example.org/users/' . FieldReader::string($e, 'uid'))
+    ->creator(fn (array $e) => 'https://example.org/users/' . FieldReader::string($e, 'uid'), name: 'author_display_name')
     ->created('created')->modified('changed');        // timestamps or date strings; modified is left out when equal
 
 $mapper = new AnnotationMapper(ids: $ids, config: $annotationConfig);
@@ -1071,18 +1071,37 @@ A resource URI with a media fragment (`…/canvas/m88#t=312,348`) becomes a `sou
 
 #### Saving annotations from an editor
 
-`AnnotationParser` does the reverse: it turns annotation JSON (e.g. what an annotation editor sends to be saved) into field values for the same config. It does no HTTP and no saving. Every configured field is returned, with empty ones as `[]`, so saving the result replaces what was there. Anything with no field to go in throws `InvalidResourceException`, listing every problem rather than dropping data. That covers several motivations, text in a language without a field, an unknown body or selector type, or a target on another item. It also covers any property with nowhere to go, such as `stylesheet`, `styleClass`, `rights` or a body `purpose` that isn't the motivation. `id`, `creator`, `created` and `modified` are accepted, because the site replaces them.
+`AnnotationParser` turns annotation JSON into field values for the same config. The caller saves the result. Every configured writable field is returned, with empty ones as `[]`, so saving replaces the previous values. Unsupported shapes and values with no field throw `InvalidResourceException`. `id`, `creator`, `created` and `modified` are accepted because the site replaces them.
 
 ```php
 use Pcw\Iiif\Presentation\Mapping\AnnotationParser;
 
-$fields = (new AnnotationParser($ids, $annotationConfig))->parse($requestBody, item: $itemFromRoute);
+$fields = (new AnnotationParser($ids, $annotationConfig))->parse($requestBody, item: $itemFromRoute, manifest: $manifest);
 // ['field_item' => [['target_id' => 42]], 'field_motivation' => [['value' => 'commenting']], 'field_canvas_key' => [['value' => '1017']], …]
 
 $violations = $mapper->check($fields);   // then save the fields if there are none
 ```
 
-The key, creator and dates are left to the site, as are any fields given as closures.
+The optional `manifest` argument accepts a library `Manifest` or a list of canvas IDs from the item's manifest. With either, the parser rejects canvas targets outside that set. A `Manifest` also identifies and validates the whole-manifest target. Pass the item key separately when the target URI is external. Closures can read site-managed values such as the creator's display name. The mapper writes the creator as a `Person` with its URI and the configured display name, when available.
+
+#### Importing RAMP suggestions
+
+Add storage for the annotation-wide generator, the plain language-neutral classification, the main text's explicit purpose, and the linked resource's media type. A linked `Text` becomes a `SpecificResource` with a `Text` source when its media type is stored. For ordinary unlabelled text, map a `none` body field alongside any language-specific ones.
+
+```php
+use Pcw\Iiif\Presentation\Annotation\Motivation;
+
+$annotationConfig
+    ->annotationGenerator('field_annotation_generator')
+    ->classification('field_classification')
+    ->bodyPurpose('field_body_purpose')
+    ->resourceFormat('field_resource_format')
+    ->body(['en' => 'field_body_en', 'cy' => 'field_body_cy', 'none' => 'field_body'])
+    ->rule(Motivation::Tagging, AnnotationMappingConfig::OPTIONAL_ONE, AnnotationMappingConfig::REQUIRED_ONE, AnnotationMappingConfig::OPTIONAL_ONE)
+    ->rule(Motivation::Linking, AnnotationMappingConfig::OPTIONAL_ONE, AnnotationMappingConfig::OPTIONAL_ONE, AnnotationMappingConfig::REQUIRED_ONE);
+```
+
+These rules allow the optional annotation labels found in the RAMP samples. Configure `label()` and `resourceLabel()` for the languages those samples use. With a compound resource field, map the media type alongside the URI using `resourceFormat('field_resource.format')`.
 
 ### 7.5 Raw JSON annotations
 
@@ -1102,7 +1121,7 @@ Raw resources are written out unchanged, except that a nested `@context` is remo
 
 ### 7.6 Annotations about someone else's manifest
 
-You can publish your own annotations about a manifest you don't host. Target the external canvas and say which manifest it belongs to:
+You can publish your own annotations about a manifest you don't host. For a canvas target, supply the external canvas URI and its manifest. For the whole external manifest, use a target object with its URI as `id` and `type: "Manifest"`. With entity mapping, `targetManifest()` stores that URI and the canvas fields stay empty.
 
 ```php
 use Pcw\Iiif\Presentation\Model\{Annotation, AnnotationPage};
@@ -1404,11 +1423,12 @@ The initial ingestion profile deliberately supports a subset of Presentation 3:
 | Collection or Range | `@context`, `id`, `type`, `label`, `summary`, `metadata`, `requiredStatement`, `rights`, `behavior`, `items` |
 | Collection members | Manifest or Collection **references**, with `id`, `type`, optional `label` |
 | Range members | Nested Range objects or Canvas references with `id` and `type` |
+| Range thumbnails | An array of Image objects with `id`, `type`, optional `format`, `label` and paired `width` and `height` |
 | Canvas time segments | Numeric `#t=start` or `#t=start,end` fragments |
 | Language maps | Objects mapping language codes to arrays of strings |
 | Metadata / required statement | Objects containing `label` and `value` language maps |
 
-The sole accepted context is `http://iiif.io/api/presentation/3/context.json`; it may be omitted. Unknown fields, extension contexts, embedded manifests/collections, SpecificResource selectors, SVG, services, thumbnails and other unsupported properties are rejected with a located error. They are never silently retained or discarded. This is not a universal IIIF importer or a complete JSON Schema validator. Existing fluent builders remain available for the library's broader model support.
+The sole accepted context is `http://iiif.io/api/presentation/3/context.json` and may be omitted. Unknown fields, extension contexts, embedded manifests/collections, SpecificResource selectors, SVG, services and other unsupported properties are rejected with a located error. Existing fluent builders cover a wider range of IIIF properties.
 
 Shape validation stops at the first malformed field. Model validation can return multiple violations. Warnings, including `input-sanitized`, do not make the result invalid. On any error, both `data` and `resource` are null, and `toJson()` throws. Inspect `isValid()` before saving. A valid result may still contain model warnings, such as a canvas absent from the supplied manifest.
 

@@ -13,14 +13,14 @@ final class Image extends ContentResource implements Spatial
     /** @var positive-int */
     private int $height;
 
-    private function __construct(string $id, string $format, int $width, int $height)
+    private function __construct(string $id, ?string $format, int $width, int $height)
     {
         parent::__construct($id, $format);
         $this->width = Measure::positiveInt('Image', 'width', $width);
         $this->height = Measure::positiveInt('Image', 'height', $height);
     }
 
-    public static function create(string $id, string $format, int $width, int $height): self
+    public static function create(string $id, ?string $format, int $width, int $height): self
     {
         return new self($id, $format, $width, $height);
     }

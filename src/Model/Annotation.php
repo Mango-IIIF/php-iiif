@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace Pcw\Iiif\Presentation\Model;
 
+use Pcw\Iiif\Presentation\Annotation\Agent as CreatorAgent;
 use Pcw\Iiif\Presentation\Annotation\Body\Body;
 use Pcw\Iiif\Presentation\Annotation\Motivation;
+use Pcw\Iiif\Presentation\Annotation\Software;
 use Pcw\Iiif\Presentation\Annotation\Target\SpecificResource;
 use Pcw\Iiif\Presentation\Value\TimeMode;
 
@@ -26,7 +28,8 @@ final class Annotation extends Resource
     private ?string $stylesheet = null;
     private bool $inlineStylesheet = false;
     private ?TimeMode $timeMode = null;
-    private ?string $creator = null;
+    private CreatorAgent|string|null $creator = null;
+    private ?Software $generator = null;
     private ?\DateTimeImmutable $created = null;
     private ?\DateTimeImmutable $modified = null;
 
@@ -181,16 +184,28 @@ final class Annotation extends Resource
         return $this->timeMode;
     }
 
-    public function setCreator(?string $creator): self
+    public function setCreator(CreatorAgent|string|null $creator): self
     {
         $this->creator = $creator;
 
         return $this;
     }
 
-    public function getCreator(): ?string
+    public function getCreator(): CreatorAgent|string|null
     {
         return $this->creator;
+    }
+
+    public function setGenerator(?Software $generator): self
+    {
+        $this->generator = $generator;
+
+        return $this;
+    }
+
+    public function getGenerator(): ?Software
+    {
+        return $this->generator;
     }
 
     public function setCreated(?\DateTimeInterface $created): self

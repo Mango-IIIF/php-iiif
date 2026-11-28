@@ -7,7 +7,7 @@ namespace Pcw\Iiif\Presentation\Annotation;
 use Pcw\Iiif\Presentation\Exception\InvalidArgumentException;
 
 /**
- * The program that produced a body (W3C `generator`), e.g. the AI model that suggested a
+ * The program that produced an annotation or body (W3C `generator`), e.g. the AI model that suggested a
  * transcription or an entity. Written as {"type": "Software", "name": …}.
  */
 final class Software
