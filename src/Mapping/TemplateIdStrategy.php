@@ -10,13 +10,16 @@ use Pcw\Iiif\Presentation\Exception\InvalidArgumentException;
  * IDs from URI templates. The placeholders are {base}, {item}, {key} and {name}; each template can
  * be overridden, e.g. ['manifest' => '{base}/objects/{item}/manifest.json'].
  */
-final class TemplateIdStrategy implements IdStrategy
+final class TemplateIdStrategy implements PublishingIdStrategy
 {
     public const DEFAULTS = [
         'manifest' => '{base}/manifest/{item}',
         'canvas' => '{base}/manifest/{item}/canvas/{key}',
         'annotation' => '{base}/manifest/{item}/annotation/{key}',
         'annotationPage' => '{base}/manifest/{item}/page/{name}',
+        'collection' => '{base}/collection/{item}',
+        'search' => '{base}/manifest/{item}/search',
+        'autocomplete' => '{base}/manifest/{item}/autocomplete',
     ];
 
     /** @var array<string, string> */
@@ -57,6 +60,21 @@ final class TemplateIdStrategy implements IdStrategy
     public function parseManifest(string $uri): ?string
     {
         return $this->parse('manifest', $uri)['item'] ?? null;
+    }
+
+    public function collection(string|int $item): string
+    {
+        return $this->build('collection', ['item' => $item]);
+    }
+
+    public function search(string|int $item): string
+    {
+        return $this->build('search', ['item' => $item]);
+    }
+
+    public function autocomplete(string|int $item): string
+    {
+        return $this->build('autocomplete', ['item' => $item]);
     }
 
     public function parseCanvas(string $uri): ?array

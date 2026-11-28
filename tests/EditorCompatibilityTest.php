@@ -12,6 +12,8 @@ use Pcw\Iiif\Presentation\Mapping\AnnotationParser;
 use Pcw\Iiif\Presentation\Mapping\TemplateIdStrategy;
 use Pcw\Iiif\Presentation\Model\Canvas;
 use Pcw\Iiif\Presentation\Model\Manifest;
+use Pcw\Iiif\Presentation\Model\Range;
+use Pcw\Iiif\Presentation\Serializer\SerializationOptions;
 use Pcw\Iiif\Presentation\Serializer\V3\Serializer;
 use PHPUnit\Framework\TestCase;
 
@@ -42,10 +44,25 @@ final class EditorCompatibilityTest extends TestCase
         self::assertTrue($result->isValid());
         self::assertEquals([$thumbnail, $sized], $result->data[0]['items'][0]['thumbnail']);
 
+        $manifest = Manifest::create(self::EXTERNAL_MANIFEST)->addItem(Canvas::create(self::EXTERNAL_CANVAS, duration: 20));
+        self::assertTrue($input->structures([$range], $manifest)->isValid());
+        $range['items'][0]['items'][0]['id'] = self::EXTERNAL_CANVAS . '/missing#t=0,12';
+        $missing = $input->structures([$range], $manifest);
+        self::assertFalse($missing->isValid());
+        self::assertSame('range-canvas', $missing->violations[0]->rule);
+        self::assertSame('structures[0].items[0].items[0].id', $missing->violations[0]->path);
+        self::assertTrue($input->structures([$range])->isValid());
+
         $range['items'][0]['thumbnail'][0]['id'] = 'javascript:alert(1)';
         $result = $input->structures([$range]);
         self::assertFalse($result->isValid());
         self::assertSame('structures[0].items[0].thumbnail[0].id', $result->violations[0]->path);
+
+        $manifest->setLabel('An item')
+            ->addStructure(Range::create('https://example.org/ranges/missing', 'Contents')->addCanvas(self::EXTERNAL_CANVAS . '/missing'));
+        $this->expectException(InvalidResourceException::class);
+        $this->expectExceptionMessage('is not a Canvas in this Manifest');
+        (new Serializer())->normalize($manifest, new SerializationOptions(strict: true));
     }
 
     public function testRampFieldsAndNamedCreatorRoundTrip(): void
@@ -80,10 +97,11 @@ final class EditorCompatibilityTest extends TestCase
 
         $creator = ['id' => 'https://example.org/users/1', 'type' => 'Person', 'name' => 'Rhys Evans'];
         $entity = $fields + ['nid' => 1, 'author_uri' => $creator['id'], 'author_name' => $creator['name']];
-        $published = (new Serializer())->normalize($mapper->map($entity));
+        $published = (new Serializer())->normalize($mapper->map($entity), new SerializationOptions(strict: true));
         self::assertSame($creator, $published['creator']);
         self::assertSame(self::GENERATOR, $published['generator']);
         self::assertSame('tagging', $published['body'][0]['purpose']);
+        self::assertSame('en', $published['body'][0]['language']);
         self::assertSame('classifying', $published['body'][1]['purpose']);
         self::assertArrayNotHasKey('language', $published['body'][1]);
         self::assertSame(['id' => $source, 'type' => 'Text', 'format' => 'text/html'], $published['body'][2]['source']);

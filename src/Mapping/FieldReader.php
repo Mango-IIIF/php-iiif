@@ -106,6 +106,28 @@ final class FieldReader
     }
 
     /**
+     * Normalized reference items, including shorthand scalar IDs used in hand-written arrays.
+     *
+     * @param array<string, mixed> $entity
+     * @param FieldSpec $spec
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public static function references(array $entity, string|\Closure $spec): array
+    {
+        $references = [];
+        foreach (self::items($entity, $spec) as $index => $item) {
+            if (is_array($item) && $item !== []) {
+                $references[$index] = $item;
+            } elseif (is_int($item) || (is_string($item) && trim($item) !== '')) {
+                $references[$index] = ['target_id' => $item];
+            }
+        }
+
+        return $references;
+    }
+
+    /**
      * The field and property of a "field.property" spec, or null for a plain field name or Closure.
      *
      * @param FieldSpec|null $spec

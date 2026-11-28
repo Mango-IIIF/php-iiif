@@ -388,14 +388,13 @@ final class Serializer implements SerializerInterface
      */
     private static function textualBody(TextualBody $body): array
     {
-        $language = $body->getLanguage();
         $purpose = $body->getPurpose();
 
         return self::compact([
             'id' => $body->getId(),
             'type' => 'TextualBody',
             'purpose' => $purpose === null ? null : self::motivation($purpose),
-            'language' => $language === null ? null : [$language],
+            'language' => $body->getLanguage(),
             'format' => $body->getFormat(),
             'value' => $body->getValue(),
             'generator' => self::software($body->getGenerator()),

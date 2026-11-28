@@ -246,7 +246,7 @@ final class Validator
         }
         $canvas = $this->manifest->canvas($canvasId);
         if ($canvas === null) {
-            $this->warning($path, sprintf('"%s" is not a Canvas in this Manifest', $canvasId), 'range-canvas');
+            $this->error($path, sprintf('"%s" is not a Canvas in this Manifest', $canvasId), 'range-canvas');
         }
 
         return $canvas;

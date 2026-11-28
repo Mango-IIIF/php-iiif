@@ -512,7 +512,7 @@ final class AnnotationParser
         return match (true) {
             $type === 'FragmentSelector' && is_string($value) => ['fragment', $value],
             $type === 'SvgSelector' && is_string($value) => ['svg', $value],
-            $type === 'PointSelector' && is_array($selector) => $this->point($selector),
+            $type === 'PointSelector' => $this->point($selector),
             default => $this->unknownSelector($type),
         };
     }

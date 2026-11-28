@@ -7,9 +7,9 @@ Build valid [IIIF Presentation API 3.0](https://iiif.io/api/presentation/3.0/) m
 - Spec-compliant JSON: `@context` handling, language maps, empty values left out.
 - A validator with clear, located errors (`items[0].items[0].items[0].body: A Canvas painted with Video must have a duration`).
 - Strict JSON ingestion for collection listings and structures, with located validation errors and plain-text sanitization. See [USAGE.md](USAGE.md#accepting-untrusted-collection-and-structures-json) for the supported input profile.
-- No runtime dependencies and no framework coupling. Optional config-driven mapping from Drupal entity arrays is planned.
+- No framework coupling. Optional config-driven mapping builds Manifests, Collections and Annotations from Drupal entity arrays using site-supplied resolvers.
 
-> **Status: in development.** Phase 1 (core model, v3 serialiser, validator) is implemented. Annotations beyond painting, collections, mapping and Content Search follow. See [PLAN.md](PLAN.md).
+> **Status: in development.** See the [usage guide](USAGE.md) for supported APIs and examples.
 
 ## Install
 

@@ -1,6 +1,6 @@
 # Using pcw/iiif-presentation
 
-> **Status.** Building manifests, collections and annotations by hand (sections 2–4, 6, 7.1–7.3, 7.6–7.7 and 9) works today, and those examples run as written, as does mapping annotation entities (7.4). Some parts are **not built yet** and are marked where they appear: some `TemplateIdStrategy` IDs (2.1), `HtmlSanitizer` (3), the manifest and collection mappers (5, 6), raw JSON annotations (7.5), the mapper's `search()` option (8.1) and the Drupal controller (10). Those examples show the planned API from [PLAN.md](PLAN.md), which may still change.
+> **Status.** The library builds manifests, collections and annotations directly or from normalized entity arrays. Planned features are marked in the relevant sections, including raw JSON annotations (7.5) and the Drupal controller example (10).
 
 `pcw/iiif-presentation` builds valid IIIF Presentation API 3.0 JSON (with annotations and Content Search responses) in PHP. It has no framework dependency: you give it plain PHP values, or Drupal-normalised entity arrays (`$entity->toArray()`), and it gives you JSON.
 
@@ -72,7 +72,7 @@ IIIF doesn't require any particular URI pattern. IDs must be unique, permanent H
 
 `TemplateIdStrategy` builds these IDs from a base URL and your own identifiers (e.g. node and file IDs). It can also read them back: `parseManifest()`, `parseCanvas()` and `parseAnnotation()` return the item and key of a URI it built. `parseAnnotation()` finds the entity when an annotation you published comes back to be updated or deleted. The examples below write IDs as strings (e.g. `"$manifestId/canvas/101"`), which works just as well.
 
-> **Partly built.** `manifest()`, `canvas()`, `annotation()` and `annotationPage()` work today. `collection()`, `annotationCollection()`, `range()`, `search()` and `autocomplete()` are not built yet (Phase 4).
+The ID strategy includes collection, search and autocomplete templates. Use strings or the model builders for AnnotationCollection and Range IDs.
 
 ```php
 use Pcw\Iiif\Presentation\Mapping\TemplateIdStrategy;
@@ -84,6 +84,8 @@ $ids->canvas(42, 101);                // https://example.org/iiif/manifest/42/ca
 $ids->annotation(42, 7);              // https://example.org/iiif/manifest/42/annotation/7
 $ids->annotationPage(42, 'comments'); // https://example.org/iiif/manifest/42/page/comments
 $ids->collection(5);                  // https://example.org/iiif/collection/5
+$ids->search(42);                     // https://example.org/iiif/manifest/42/search
+$ids->autocomplete(42);               // https://example.org/iiif/manifest/42/autocomplete
 
 // Any template can be overridden:
 $ids = new TemplateIdStrategy('https://example.org/iiif', [
@@ -124,7 +126,7 @@ LanguageMap::from(['en' => ['Harbour', 'Boats']]);
 
 HTML is allowed in `summary`, in metadata values and in `requiredStatement`, but only the IIIF-permitted tags (`a b br i img p small span sub sup`). The library writes HTML exactly as you give it, so clean HTML from a CMS before adding it.
 
-> **Not built yet (Phase 3).** `HtmlSanitizer` will do that cleaning:
+Use `HtmlSanitizer` to clean descriptive HTML. The entity mappers use it for fields configured with `html: true`.
 
 ```php
 use Pcw\Iiif\Presentation\Mapping\HtmlSanitizer;
@@ -605,13 +607,11 @@ $toc->addChapter(['en' => 'Act Two'], $canvas, 3971.24);                 // …/
 }]
 ```
 
-Because the numbers follow the order you add chapters, adding a chapter in the middle renumbers the ones after it. That's fine for a table of contents. If something else refers to a Range by ID, build it with `Range::create()` and your own ID, and add it with `addItem()`. The validator warns about a chapter that points at a canvas not in the Manifest, or at a time past the end of the recording.
+Because the numbers follow the order you add chapters, adding a chapter in the middle renumbers the ones after it. That's fine for a table of contents. If something else refers to a Range by ID, build it with `Range::create()` and your own ID, and add it with `addItem()`. The validator rejects references to canvases absent from the owning Manifest and warns about time segments past the end of a recording.
 
 ---
 
 ## 5. Mapping Drupal entities
-
-> **Not built yet (Phase 4).** Everything in this section is the planned API.
 
 Instead of building by hand, `ManifestMapper` turns a **Drupal-normalised entity array** (`$entity->toArray()`, or decoded REST JSON) into a Manifest, according to a `MappingConfig`. **The library ships no field mapping of its own.** You describe your content model, and anything unusual is handled with a callable.
 
@@ -658,7 +658,7 @@ $config = MappingConfig::create()
     ->search(false);
 ```
 
-**Field specs.** Wherever a field is expected, you can pass:
+**Text field specs.** For labels, summaries, metadata values and attribution, you can pass:
 
 | Spec | Meaning |
 |---|---|
@@ -689,7 +689,7 @@ $manifest = $mapper->mapTranslations([
 ]);
 ```
 
-`MappingConfig::fromArray()` loads the same configuration from a PHP or YAML array, for example from Drupal config. Callables are only available in PHP.
+`MappingConfig::fromArray()` accepts keys named after the fluent methods. Use a list for repeated settings and named argument maps for options with several arguments. For example, `['label' => 'title', 'summary' => ['field' => 'body', 'html' => true], 'canvases' => ['field_images', 'field_video']]`. Add callbacks with the fluent methods in PHP.
 
 ### 5.2 Implement the resolvers
 
@@ -775,10 +775,10 @@ $json = (new Serializer())->serialize($manifest);
 
 What the mapper does with media:
 - **Canvases:** each reference in a `canvases()` field becomes a Canvas, in config order and then reference order. The Canvas ID uses `MediaResult::$key`.
-- **Audio:** the `coverImage()` becomes the `accompanyingCanvas`, plus the `placeholderCanvas` if `coverImageAsPlaceholder(true)` is set.
-- **Video:** the `coverImage()` becomes the `placeholderCanvas`. Without a cover, the video's `MediaResult` thumbnail is used.
+- **Audio:** the sized `coverImage()` becomes the audio Canvas’s `accompanyingCanvas`, plus its `placeholderCanvas` if `coverImageAsPlaceholder(true)` is set.
+- **Video:** the sized `coverImage()` becomes the video Canvas’s `placeholderCanvas`. Without a sized cover, a sized `MediaResult` thumbnail is used.
 - **Thumbnails:** the cover, or else the first canvas's thumbnail, becomes the manifest `thumbnail` if there isn't one already.
-- **Documents:** each `documents()` reference becomes a `rendering`. With `paintWhenAlone: true`, it also becomes a Canvas when the entity has no other media.
+- **Documents:** each `documents()` reference becomes a `rendering`. With `paintWhenAlone: true`, it also becomes a Canvas when the entity has no other media. For a PDF, pass `width` and `height` to `MediaResult::create()` or provide a sized thumbnail.
 
 **Incomplete media.** If your `MediaResolver` builds content with `fromNullable()` and a value is missing, the resulting `IncompleteResourceException` stops the mapping by default. To leave that media out and carry on, record it instead:
 
@@ -836,7 +836,7 @@ $collection = Collection::create('https://example.org/iiif/collection/5', Langua
 
 Use `ManifestReference::create($id, $label, type: 'Collection')` for a sub-collection.
 
-> **Not built yet (Phase 4).** From entities:
+To build a collection from entities:
 
 ```php
 use Drupal\node\Entity\Node;
@@ -860,6 +860,8 @@ $memberArrays = array_map(fn ($n) => $n->toArray(), Node::loadMultiple($memberNi
 
 $collection = $mapper->map($collectionNode->toArray(), members: $memberArrays);
 ```
+
+The mapper matches the supplied entities to the IDs from `members()`. It includes the supplied members in field order and skips references with no supplied entity. Without `members()`, it follows the supplied iterable's order.
 
 ---
 
@@ -902,8 +904,8 @@ $comment = Annotation::create("$manifestId/annotation/7", Motivation::Commenting
   "created": "2026-10-01T12:00:00Z",
   "creator": "https://example.org/users/15",
   "body": [
-    { "type": "TextualBody", "language": ["en"], "format": "text/plain", "value": "The lighthouse before it was rebuilt" },
-    { "type": "TextualBody", "language": ["cy"], "format": "text/plain", "value": "Y goleudy cyn ei ailadeiladu" }
+    { "type": "TextualBody", "language": "en", "format": "text/plain", "value": "The lighthouse before it was rebuilt" },
+    { "type": "TextualBody", "language": "cy", "format": "text/plain", "value": "Y goleudy cyn ei ailadeiladu" }
   ],
   "target": {
     "type": "SpecificResource",
@@ -1190,8 +1192,6 @@ Page 3, without its items:
 
 ## 8. Formatting annotation search results
 
-> **Built**, except `$config->search()` in 8.1: the manifest mapper (section 5) isn't built yet. Demo 12 (`demos/12-search-annotations.php`) runs a search end to end.
-
 A search over annotations ("which comments mention *lighthouse*?") should return an **IIIF Content Search API 2.0** response. This is an `AnnotationPage` of the matching annotations, plus optional *contextualizing* annotations that show where each match falls in the text, with paging. The library formats the response; running the search itself (Solr, SQL, Search API…) is up to you.
 
 ### 8.1 Advertise search on a manifest
@@ -1273,7 +1273,7 @@ $json = (new Serializer())->serialize($response);
     "id": "https://example.org/iiif/manifest/42/annotation/7",
     "type": "Annotation",
     "motivation": "commenting",
-    "body": { "type": "TextualBody", "language": ["en"], "value": "The lighthouse before it was rebuilt" },
+    "body": { "type": "TextualBody", "language": "en", "value": "The lighthouse before it was rebuilt" },
     "target": "https://example.org/iiif/manifest/42/canvas/101#xywh=310,120,240,300"
   }],
   "annotations": [{
@@ -1334,7 +1334,7 @@ try {
 }
 ```
 
-Warnings (e.g. a caption file with no language, or a chapter that points at a canvas not in the manifest) are reported too, but they don't stop strict mode.
+Strict mode rejects invalid canvas references in a Manifest's contents. Use `Validator::validate()` to inspect advisory warnings such as caption files with no language or time segments past the end of a recording.
 
 Some mistakes are caught immediately, because they can never be valid:
 
@@ -1350,7 +1350,7 @@ LanguageMap::from(['english' => 'x']);           // InvalidArgumentException: "e
 
 ## 10. Serving it from Drupal
 
-> **Not built yet (Phase 4).** This uses `ManifestMapper`.
+This is an example controller for a Drupal site using `ManifestMapper`.
 
 The library contains no Drupal code. A custom module would typically wire the mapper up as a service and expose routes such as:
 
@@ -1430,7 +1430,7 @@ The initial ingestion profile deliberately supports a subset of Presentation 3:
 
 The sole accepted context is `http://iiif.io/api/presentation/3/context.json` and may be omitted. Unknown fields, extension contexts, embedded manifests/collections, SpecificResource selectors, SVG, services and other unsupported properties are rejected with a located error. Existing fluent builders cover a wider range of IIIF properties.
 
-Shape validation stops at the first malformed field. Model validation can return multiple violations. Warnings, including `input-sanitized`, do not make the result invalid. On any error, both `data` and `resource` are null, and `toJson()` throws. Inspect `isValid()` before saving. A valid result may still contain model warnings, such as a canvas absent from the supplied manifest.
+Shape validation stops at the first malformed field. Model validation can return multiple violations. Warnings, including `input-sanitized`, do not make the result invalid. With a Manifest supplied, a Range reference to a missing Canvas is an error with rule `range-canvas`. On any error, both `data` and `resource` are null, and `toJson()` throws. Inspect `isValid()` before saving.
 
 ### Text policy and rendering
 
