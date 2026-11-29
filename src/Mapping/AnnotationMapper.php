@@ -140,6 +140,19 @@ final class AnnotationMapper
     }
 
     /**
+     * The stored entity's canonical UTC version timestamp (`modified` if present, otherwise
+     * `created`), for optimistic-concurrency checks against a client's expected timestamp.
+     *
+     * @param array<string, mixed> $entity
+     */
+    public function timestamp(array $entity): ?\DateTimeImmutable
+    {
+        $date = self::date($entity, $this->config->getModified()) ?? self::date($entity, $this->config->getCreated());
+
+        return $date?->setTimezone(new \DateTimeZone('UTC'));
+    }
+
+    /**
      * What is wrong with an entity before it is saved or mapped: errors for missing or conflicting
      * values, and warnings for fields its motivation doesn't use (they would be left out). Paths
      * are field names.

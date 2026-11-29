@@ -99,6 +99,52 @@ final class AnnotationParser
     }
 
     /**
+     * Extracts the client-supplied version timestamp (`modified`, falling back to `created`) from
+     * an annotation payload for optional optimistic-concurrency checks. Returns null when absent
+     * or unreadable.
+     *
+     * @param array<string, mixed>|string $annotation
+     */
+    public function version(array|string $annotation): ?\DateTimeImmutable
+    {
+        if (is_string($annotation)) {
+            try {
+                $annotation = json_decode($annotation, true, flags: JSON_THROW_ON_ERROR);
+            } catch (\JsonException) {
+                return null;
+            }
+        }
+        if (!is_array($annotation)) {
+            return null;
+        }
+
+        return self::parseTimestamp($annotation['modified'] ?? $annotation['created'] ?? null);
+    }
+
+    /**
+     * Parses a Unix timestamp or ISO-8601 date string into UTC for concurrency checks.
+     */
+    public static function parseTimestamp(mixed $value): ?\DateTimeImmutable
+    {
+        if (is_int($value)) {
+            return (new \DateTimeImmutable('@' . $value))->setTimezone(new \DateTimeZone('UTC'));
+        }
+        if (!is_string($value)) {
+            return null;
+        }
+        $trimmed = trim($value);
+        if ($trimmed === '') {
+            return null;
+        }
+        if (preg_match('/^-?\d+$/', $trimmed) === 1) {
+            return (new \DateTimeImmutable('@' . $trimmed))->setTimezone(new \DateTimeZone('UTC'));
+        }
+        $navDate = IsoDate::toNavDate($trimmed);
+
+        return $navDate?->toDateTime();
+    }
+
+    /**
      * Every configured named field, empty.
      *
      * @param FieldValues $fields

@@ -395,6 +395,41 @@ final class EditorCompatibilityTest extends TestCase
         self::assertSame(['en', 'cy'], $multiNormalized['annotations'][0]['items'][0]['body']['language']);
     }
 
+    public function testAnnotationVersionAndEntityTimestampMatchForConcurrencyChecks(): void
+    {
+        $ids = new TemplateIdStrategy('https://example.org/iiif/3/item');
+        $config = self::config()->created('created')->modified('changed');
+        $parser = new AnnotationParser($ids, $config);
+        $mapper = new AnnotationMapper($ids, $config);
+
+        $entity = [
+            'nid' => [['value' => 7]],
+            'item' => [['target_id' => 42]],
+            'motivation' => [['value' => 'commenting']],
+            'target_canvas' => [['value' => 'c1']],
+            'text_en' => [['value' => 'Hello']],
+            'created' => [['value' => 1700000000]],
+            'changed' => [['value' => 1700000500]],
+        ];
+
+        $stored = $mapper->timestamp($entity);
+        self::assertNotNull($stored);
+        self::assertSame(1700000500, $stored->getTimestamp());
+
+        $serialized = (new Serializer())->normalize($mapper->map($entity));
+        $clientVersion = $parser->version($serialized);
+        self::assertNotNull($clientVersion);
+        self::assertSame($stored->getTimestamp(), $clientVersion->getTimestamp());
+
+        // Falls back to created when modified is omitted (unmodified annotation).
+        $unmodifiedEntity = [...$entity, 'changed' => [['value' => 1700000000]]];
+        $unmodifiedSerialized = (new Serializer())->normalize($mapper->map($unmodifiedEntity));
+        self::assertArrayNotHasKey('modified', $unmodifiedSerialized);
+        self::assertSame(1700000000, $parser->version($unmodifiedSerialized)?->getTimestamp());
+        self::assertSame(1700000000, AnnotationParser::parseTimestamp('1700000000')?->getTimestamp());
+        self::assertNull(AnnotationParser::parseTimestamp('not-a-date'));
+    }
+
     /**
      * @param array<string, mixed> $note
      * @param Manifest|list<string> $context
