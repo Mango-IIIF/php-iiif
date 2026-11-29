@@ -147,10 +147,10 @@ final class ResourceMapping
             if ($licence !== null) {
                 // A plain credit joined to an HTML licence must become HTML as a whole (wrapped in
                 // <span>), or viewers would show the licence's tags as text.
-                $required = $required->appendValue($licence);
+                $joined = $required->appendValue($licence)->getValue();
                 $required = RequiredStatement::create(
                     $required->getLabel(),
-                    $required->getValue()->map(fn (string $v): string => $this->html->hasMarkup($v) ? $this->html->sanitize($v) : $v),
+                    $joined->map(fn (string $v): string => $this->html->hasMarkup($v) ? $this->html->sanitize($v) : $v),
                 );
             }
             $resource->setRequiredStatement($required);

@@ -36,13 +36,7 @@ final class CollectionMapper
      */
     public function map(array $collection, iterable $members): Collection
     {
-        return $this->build(
-            $collection,
-            [],
-            $members,
-            $this->members->itemId(...),
-            $this->mapMember(...),
-        );
+        return $this->build($collection, [], $members, $this->members->itemId(...), $this->mapMember(...));
     }
 
     /**
@@ -51,11 +45,8 @@ final class CollectionMapper
      */
     public function mapTranslations(array $collectionTranslations, iterable $memberTranslations): Collection
     {
-        $this->fields->resetIssues();
-        $collection = $this->fields->primaryTranslation($collectionTranslations);
-
         return $this->build(
-            $collection,
+            $this->fields->primaryTranslation($collectionTranslations),
             $collectionTranslations,
             $memberTranslations,
             $this->members->itemIdFromTranslations(...),

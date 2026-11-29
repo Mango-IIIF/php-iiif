@@ -46,43 +46,37 @@ final class TextQuoteSelector implements Selector
         $length = mb_strlen($query, 'UTF-8');
         $textLength = mb_strlen($text, 'UTF-8');
         $start = max(0, $at - $context);
-        $prefix = self::trimPrefix($text, $start, mb_substr($text, $start, $at - $start, 'UTF-8'));
-        $suffixRaw = mb_substr($text, $at + $length, $context, 'UTF-8');
-        $suffix = self::trimSuffix($text, $at + $length + mb_strlen($suffixRaw, 'UTF-8'), $textLength, $suffixRaw);
+        $end = min($textLength, $at + $length + $context);
+        $prefix = mb_substr($text, $start, $at - $start, 'UTF-8');
+        $suffix = mb_substr($text, $at + $length, $end - $at - $length, 'UTF-8');
+        // Only where the context was cut short: the two characters beyond each cut tell whether it
+        // fell inside a word (an apostrophe or hyphen counts as part of one next to a letter).
+        if ($start > 0) {
+            $prefix = self::trimPrefix($prefix, mb_substr($text, max(0, $start - 2), min(2, $start), 'UTF-8'));
+        }
+        if ($end < $textLength) {
+            $suffix = self::trimSuffix($suffix, mb_substr($text, $end, 2, 'UTF-8'));
+        }
 
-        return self::create(
-            mb_substr($text, $at, $length, 'UTF-8'),
-            $prefix,
-            $suffix,
-        );
+        return self::create(mb_substr($text, $at, $length, 'UTF-8'), $prefix, $suffix);
     }
 
-    private static function trimPrefix(string $text, int $start, string $prefix): string
+    /** Drops a word cut in half at the start, and the space before the first whole word. */
+    private static function trimPrefix(string $prefix, string $before): string
     {
-        if ($start === 0 || $prefix === '') {
-            return $prefix;
-        }
-        $before = mb_substr($text, max(0, $start - 2), min(2, $start), 'UTF-8');
-        if (preg_match('/(?:[\p{L}\p{N}\p{M}]|[\p{L}\p{N}][\'’\-])$/u', $before) === 1
-            && preg_match('/^\s/u', $prefix) !== 1) {
-            return preg_replace('/^\S+\s+/u', '', $prefix) ?? $prefix;
-        }
+        $cutMidWord = preg_match('/(?:[\p{L}\p{N}\p{M}]|[\p{L}\p{N}][\'’\-])$/u', $before) === 1
+            && preg_match('/^\s/u', $prefix) !== 1;
 
-        return preg_replace('/^\s+/u', '', $prefix) ?? $prefix;
+        return (string) preg_replace($cutMidWord ? '/^\S+\s+/u' : '/^\s+/u', '', $prefix);
     }
 
-    private static function trimSuffix(string $text, int $end, int $textLength, string $suffix): string
+    /** Drops a word cut in half at the end, and the space after the last whole word. */
+    private static function trimSuffix(string $suffix, string $after): string
     {
-        if ($end >= $textLength || $suffix === '') {
-            return $suffix;
-        }
-        $after = mb_substr($text, $end, 2, 'UTF-8');
-        if (preg_match('/^(?:[\p{L}\p{N}\p{M}]|[\'’\-][\p{L}\p{N}])/u', $after) === 1
-            && preg_match('/\s$/u', $suffix) !== 1) {
-            return preg_replace('/\s+\S+$/u', '', $suffix) ?? $suffix;
-        }
+        $cutMidWord = preg_match('/^(?:[\p{L}\p{N}\p{M}]|[\'’\-][\p{L}\p{N}])/u', $after) === 1
+            && preg_match('/\s$/u', $suffix) !== 1;
 
-        return preg_replace('/\s+$/u', '', $suffix) ?? $suffix;
+        return (string) preg_replace($cutMidWord ? '/\s+\S+$/u' : '/\s+$/u', '', $suffix);
     }
 
     public function getExact(): string

@@ -165,8 +165,7 @@ final class FieldReader
 
         return match (true) {
             $raw === null => [],
-            !is_array($raw) => [$raw],
-            array_is_list($raw) => $raw,
+            is_array($raw) && array_is_list($raw) => $raw,
             default => [$raw],
         };
     }

@@ -572,8 +572,7 @@ final class Serializer implements SerializerInterface
         $data = match (true) {
             // Image API 2 uses JSON-LD keywords and a profile URI.
             $service instanceof ImageService2 => ['@id' => $service->getId(), '@type' => 'ImageService2', 'profile' => $service->getProfileUri()],
-            $service instanceof ImageService => ['id' => $service->getId(), 'type' => $service->getType(), 'profile' => $service->getProfile()],
-            $service instanceof GenericService => ['id' => $service->getId(), 'type' => $service->getType(), 'profile' => $service->getProfile()],
+            $service instanceof ImageService, $service instanceof GenericService => ['id' => $service->getId(), 'type' => $service->getType(), 'profile' => $service->getProfile()],
             default => ['id' => $service->getId(), 'type' => $service->getType()],
         };
 
@@ -627,15 +626,10 @@ final class Serializer implements SerializerInterface
      */
     private static function metadata(array $entries): array
     {
-        $out = [];
-        foreach ($entries as $entry) {
-            $pair = self::pair($entry->getLabel(), $entry->getValue());
-            if ($pair !== null) {
-                $out[] = $pair;
-            }
-        }
-
-        return $out;
+        return array_values(array_filter(array_map(
+            static fn (MetadataEntry $entry): ?array => self::pair($entry->getLabel(), $entry->getValue()),
+            $entries,
+        )));
     }
 
     /**

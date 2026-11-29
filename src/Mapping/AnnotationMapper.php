@@ -68,15 +68,10 @@ final class AnnotationMapper
             $languages = array_unique(array_map(static fn (TextualBody $b): ?string => $b->getLanguage(), $texts));
             if ($this->config->isTextChoice() && count($languages) > 1) {
                 // The same text in several languages: viewers show one (IIIF Cookbook recipe 0346).
-                $choice = Choice::create();
-                foreach ($texts as $body) {
-                    $choice->addItem($body);
-                }
-                $annotation->addBody($choice);
-            } else {
-                foreach ($texts as $body) {
-                    $annotation->addBody($body);
-                }
+                $texts = [array_reduce($texts, static fn (Choice $choice, TextualBody $body): Choice => $choice->addItem($body), Choice::create())];
+            }
+            foreach ($texts as $body) {
+                $annotation->addBody($body);
             }
         }
         $classification = $this->config->getClassification();
@@ -106,14 +101,8 @@ final class AnnotationMapper
         $annotation->setModified($modified == $created ? null : $modified);
 
         $status = self::first($entity, $this->config->getStatus());
-        if ($status !== null) {
-            $mapped = $this->config->getStatusMap()[$status] ?? null;
-            if ($mapped !== null && $mapped !== '') {
-                $annotation->setStatus($mapped);
-            }
-        }
 
-        return $annotation;
+        return $annotation->setStatus($status === null ? null : $this->config->getStatusMap()[$status] ?? null);
     }
 
     /**
@@ -228,7 +217,7 @@ final class AnnotationMapper
                 if ($links === [] && self::read($entity, $spec) !== []) {
                     $violations[] = Violation::warning(self::name($spec), sprintf('%s annotations do not use resources, so this is left out', ucfirst($motivation)), 'mapping-unused');
                 }
-            } elseif (count(FieldReader::aligned($entity, $spec)) > count($links)) {
+            } elseif (count(self::aligned($entity, $spec)) > count($links)) {
                 $violations[] = Violation::warning(self::name($spec), sprintf('There are more %s than resources', $what), 'mapping-aligned');
             }
         }
@@ -298,12 +287,9 @@ final class AnnotationMapper
         if ($resources === null) {
             return [];
         }
-        $generatorSpec = $this->config->getResourceGenerator();
-        $generators = $generatorSpec === null ? [] : FieldReader::aligned($entity, $generatorSpec);
-        $manifestSpec = $this->config->getResourceManifest();
-        $manifests = $manifestSpec === null ? [] : FieldReader::aligned($entity, $manifestSpec);
-        $formatSpec = $this->config->getResourceFormat();
-        $formats = $formatSpec === null ? [] : FieldReader::aligned($entity, $formatSpec);
+        $generators = self::aligned($entity, $this->config->getResourceGenerator());
+        $manifests = self::aligned($entity, $this->config->getResourceManifest());
+        $formats = self::aligned($entity, $this->config->getResourceFormat());
         $names = array_map(static fn (string|\Closure $spec): array => FieldReader::aligned($entity, $spec), $this->config->getResourceLabel());
         // Identifying says which entity is meant; a link or a tag's entity needs no purpose (recipes 0022, 0258).
         $purpose = $motivation === Motivation::Identifying ? $motivation : null;
@@ -375,7 +361,6 @@ final class AnnotationMapper
             return [$this->ids->canvas($item, $key), $key];
         }
         $uri = self::first($entity, $this->config->getTargetUri());
-
         $manifest = self::first($entity, $this->config->getTargetManifest());
 
         return $uri !== null ? [$uri, 'external'] : [$manifest ?? $this->ids->manifest($item), 'manifest'];
@@ -501,6 +486,17 @@ final class AnnotationMapper
     /**
      * @param array<string, mixed> $entity
      * @param FieldSpec|null $spec
+     *
+     * @return list<string|int|float|bool|null>
+     */
+    private static function aligned(array $entity, string|\Closure|null $spec): array
+    {
+        return $spec === null ? [] : FieldReader::aligned($entity, $spec);
+    }
+
+    /**
+     * @param array<string, mixed> $entity
+     * @param FieldSpec|null $spec
      */
     private static function first(array $entity, string|\Closure|null $spec): ?string
     {
@@ -523,7 +519,7 @@ final class AnnotationMapper
      */
     private static function date(array $entity, string|\Closure|null $spec): ?\DateTimeImmutable
     {
-        $value = $spec === null ? null : (FieldReader::values($entity, $spec)[0] ?? null);
+        $value = self::read($entity, $spec)[0] ?? null;
         if ($value === null) {
             return null;
         }

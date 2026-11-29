@@ -79,14 +79,20 @@ final class TemplateIdStrategy implements PublishingIdStrategy
 
     public function parseCanvas(string $uri): ?array
     {
-        $parts = $this->parse('canvas', $uri);
-
-        return isset($parts['item'], $parts['key']) ? ['item' => $parts['item'], 'key' => $parts['key']] : null;
+        return $this->parseItemAndKey('canvas', $uri);
     }
 
     public function parseAnnotation(string $uri): ?array
     {
-        $parts = $this->parse('annotation', $uri);
+        return $this->parseItemAndKey('annotation', $uri);
+    }
+
+    /**
+     * @return array{item: string, key: string}|null
+     */
+    private function parseItemAndKey(string $template, string $uri): ?array
+    {
+        $parts = $this->parse($template, $uri);
 
         return isset($parts['item'], $parts['key']) ? ['item' => $parts['item'], 'key' => $parts['key']] : null;
     }

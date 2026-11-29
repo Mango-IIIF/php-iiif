@@ -91,7 +91,9 @@ final class AnnotationParser
         $this->label($fields, $annotation['label'] ?? null);
         $this->bodies($fields, self::list($annotation['body'] ?? null), $motivation);
 
-        $this->fail();
+        if ($this->problems !== []) {
+            throw new InvalidResourceException($this->problems);
+        }
 
         return $fields;
     }
@@ -204,7 +206,7 @@ final class AnnotationParser
         if ($item === null) {
             $this->problems[] = Violation::error('target', sprintf('Cannot tell which item "%s" belongs to', $source), 'parse-item');
         } else {
-            $this->set($fields, $this->config->getItem(), [['target_id' => preg_match('/^\d+$/', $item) === 1 ? (int) $item : $item]], 'target');
+            $this->set($fields, $this->config->getItem(), [['target_id' => self::id($item)]], 'target');
         }
         if ($selector !== null) {
             // With no type field, the type is worked out from the value when it is read back.
@@ -223,25 +225,19 @@ final class AnnotationParser
         if ($label === null) {
             return;
         }
-        if (is_string($label)) {
-            $label = [LanguageMap::NONE => [$label]];
-        }
-        if (!is_array($label)) {
+        $label = self::languageValues($label);
+        if ($label === null) {
             $this->problems[] = Violation::error('label', 'The label must be a language map', 'parse-label');
 
             return;
         }
         foreach ($label as $language => $values) {
-            $values = array_values(array_filter(self::list($values), static fn (mixed $v): bool => is_string($v) && $v !== ''));
-            if ($values === []) {
-                continue;
-            }
-            $spec = $this->config->getLabel()[(string) $language] ?? null;
+            $spec = $this->config->getLabel()[$language] ?? null;
             if ($spec === null) {
                 $this->problems[] = Violation::error('label.' . $language, sprintf('There is no field for a label in "%s"', $language), 'parse-language');
                 continue;
             }
-            $this->set($fields, $spec, array_map(static fn (string $v): array => ['value' => $v], $values), 'label.' . $language);
+            $this->set($fields, $spec, self::values($values), 'label.' . $language);
         }
     }
 
@@ -381,23 +377,23 @@ final class AnnotationParser
                 $this->problems[] = Violation::error($path . '.value', 'A TextualBody needs a value', 'parse-body');
                 continue;
             }
-            if (count(self::list($body['language'] ?? null)) > 1) {
+            $languages = self::list($body['language'] ?? null);
+            if (count($languages) > 1) {
                 $this->problems[] = Violation::error($path . '.language', 'A text can be stored in one language only', 'parse-language');
             }
             $format = $body['format'] ?? null;
             if (is_string($format) && !$this->config->isFormatField() && $format !== $this->config->getFormat()) {
                 $this->problems[] = Violation::error($path . '.format', sprintf('Only %s text can be stored, not %s', $this->config->getFormat(), $format), 'parse-format');
             }
-            $language = self::list($body['language'] ?? null)[0] ?? LanguageMap::NONE;
-            $language = is_string($language) ? $language : LanguageMap::NONE;
+            $language = is_string($languages[0] ?? null) ? $languages[0] : LanguageMap::NONE;
             $spec = $this->config->getBody()[$language] ?? null;
             if ($spec === null) {
                 $this->problems[] = Violation::error($path . '.language', sprintf('There is no field for text in "%s"', $language), 'parse-language');
                 continue;
             }
             $this->append($fields, $spec, ['value' => $value], $path);
-            if (is_string($body['format'] ?? null) && $this->config->isFormatField()) {
-                $this->set($fields, $this->config->getFormat(), [['value' => $body['format']]], $path . '.format');
+            if (is_string($format) && $this->config->isFormatField()) {
+                $this->set($fields, $this->config->getFormat(), [['value' => $format]], $path . '.format');
                 $formatGiven = true;
             }
             if (!array_key_exists($language, $generators)) {
@@ -428,13 +424,14 @@ final class AnnotationParser
             }
         }
         if (array_filter($resourceGenerators) !== []) {
-            $this->set($fields, $this->config->getResourceGenerator(), array_map(static fn (?string $g): array => ['value' => $g ?? ''], $resourceGenerators), 'body.generator');
+            $this->set($fields, $this->config->getResourceGenerator(), self::values($resourceGenerators), 'body.generator');
         }
+        // A missing manifest or format field was reported for the body that had one.
         if (array_filter($resourceManifests) !== [] && is_string($this->config->getResourceManifest())) {
-            $this->set($fields, $this->config->getResourceManifest(), array_map(static fn (?string $m): array => ['value' => $m ?? ''], $resourceManifests), 'body.source.partOf');
+            $this->set($fields, $this->config->getResourceManifest(), self::values($resourceManifests), 'body.source.partOf');
         }
         if (array_filter($resourceFormats) !== [] && is_string($this->config->getResourceFormat())) {
-            $this->set($fields, $this->config->getResourceFormat(), array_map(static fn (?string $f): array => ['value' => $f ?? ''], $resourceFormats), 'body.format');
+            $this->set($fields, $this->config->getResourceFormat(), self::values($resourceFormats), 'body.format');
         }
         // A format field is always filled, also when there is no text (an identification, a
         // highlight with no reason), so it can be a required field.
@@ -443,9 +440,9 @@ final class AnnotationParser
         }
         // Names in each language, lined up with the resources ('' where a resource has none).
         foreach ($this->config->getResourceLabel() as $language => $spec) {
-            $values = array_map(static fn (array $names): string => $names[$language] ?? '', $resourceNames);
+            $values = array_map(static fn (array $names): ?string => $names[$language] ?? null, $resourceNames);
             if (array_filter($values) !== []) {
-                $this->set($fields, $spec, array_map(static fn (string $v): array => ['value' => $v], $values), 'body.label.' . $language);
+                $this->set($fields, $spec, self::values($values), 'body.label.' . $language);
             }
         }
     }
@@ -477,19 +474,8 @@ final class AnnotationParser
      */
     private function resourceNames(mixed $label, string $path): array
     {
-        if (is_string($label)) {
-            $label = [LanguageMap::NONE => [$label]];
-        }
-        if (!is_array($label)) {
-            return [];
-        }
         $names = [];
-        foreach ($label as $language => $values) {
-            $values = array_values(array_filter(self::list($values), static fn (mixed $v): bool => is_string($v) && $v !== ''));
-            $language = (string) $language;
-            if ($values === []) {
-                continue;
-            }
+        foreach (self::languageValues($label) ?? [] as $language => $values) {
             if ($language !== LanguageMap::NONE && !isset($this->config->getResourceLabel()[$language])) {
                 $this->problems[] = Violation::error($path . '.' . $language, sprintf('There is no field for a resource name in "%s"', $language), 'parse-language');
                 continue;
@@ -497,12 +483,48 @@ final class AnnotationParser
             if (count($values) > 1) {
                 $this->problems[] = Violation::error($path . '.' . $language, sprintf('A resource has one name per language, %d given', count($values)), 'parse-label');
             }
-            /** @var string $name */
-            $name = $values[0];
-            $names[$language] = $name;
+            $names[$language] = $values[0];
         }
 
         return $names;
+    }
+
+    /**
+     * A label (a language map, or a plain string as language-neutral) as its non-empty strings per
+     * language, or null if it is neither.
+     *
+     * @return array<string, non-empty-list<string>>|null
+     */
+    private static function languageValues(mixed $label): ?array
+    {
+        if (is_string($label)) {
+            $label = [LanguageMap::NONE => [$label]];
+        }
+        if (!is_array($label)) {
+            return null;
+        }
+        $out = [];
+        foreach ($label as $language => $values) {
+            /** @var list<string> $strings */
+            $strings = array_values(array_filter(self::list($values), static fn (mixed $v): bool => is_string($v) && $v !== ''));
+            if ($strings !== []) {
+                $out[(string) $language] = $strings;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * Values as field items; null (a gap in a list lined up with the resources) becomes ''.
+     *
+     * @param list<string|null> $values
+     *
+     * @return list<array{value: string}>
+     */
+    private static function values(array $values): array
+    {
+        return array_map(static fn (?string $v): array => ['value' => $v ?? ''], $values);
     }
 
     /**
@@ -625,7 +647,15 @@ final class AnnotationParser
         $value = reset($item);
         $value = $value === false ? '' : $value;
 
-        return $property === 'target_id' && is_string($value) && preg_match('/^\d+$/', $value) === 1 ? (int) $value : $value;
+        return $property === 'target_id' ? self::id($value) : $value;
+    }
+
+    /**
+     * A numeric reference ID as an integer, as Drupal gives it.
+     */
+    private static function id(string|int $value): string|int
+    {
+        return is_string($value) && preg_match('/^\d+$/', $value) === 1 ? (int) $value : $value;
     }
 
     /**
@@ -644,16 +674,6 @@ final class AnnotationParser
                     'parse-unknown',
                 );
             }
-        }
-    }
-
-    private function fail(): void
-    {
-        if ($this->problems !== []) {
-            $problems = $this->problems;
-            $this->problems = [];
-
-            throw new InvalidResourceException($problems);
         }
     }
 

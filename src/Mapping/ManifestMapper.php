@@ -51,8 +51,6 @@ final class ManifestMapper
     /** @param Translations $translations */
     public function mapTranslations(array $translations): Manifest
     {
-        $this->fields->resetIssues();
-
         return $this->build($this->fields->primaryTranslation($translations), $translations);
     }
 
@@ -109,8 +107,6 @@ final class ManifestMapper
      */
     public function mapReferenceTranslations(array $translations): ManifestReference
     {
-        $this->fields->resetIssues();
-
         return $this->buildReference($this->fields->primaryTranslation($translations), $translations);
     }
 

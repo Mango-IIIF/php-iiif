@@ -24,10 +24,10 @@ use Pcw\Iiif\Presentation\Value\LanguageMap;
  */
 final class AnnotationMappingConfig
 {
-    /** Not used: any value is reported and left out. */
     /** The text format when none is given. */
     public const DEFAULT_FORMAT = 'text/plain';
 
+    /** Not used: any value is reported and left out. */
     public const UNUSED = '-';
     /** Optional, at most one value per language (or one resource). */
     public const OPTIONAL_ONE = '0..1';
@@ -647,9 +647,7 @@ final class AnnotationMappingConfig
             return [LanguageMap::NONE => $spec];
         }
         foreach (array_keys($spec) as $language) {
-            if ($language !== LanguageMap::NONE) {
-                LanguageMap::assertLanguage((string) $language);
-            }
+            LanguageMap::assertLanguage((string) $language);
         }
 
         return $spec;
