@@ -56,6 +56,31 @@ final class ResourceMapping
         return $this->issues;
     }
 
+    public function addIssue(Violation $issue): void
+    {
+        $this->issues[] = $issue;
+    }
+
+    /**
+     * Validates a langcode => entity translation map and returns the primary translation.
+     *
+     * @param Translations $translations
+     *
+     * @return Entity
+     */
+    public function primaryTranslation(array $translations): array
+    {
+        if ($translations === []) {
+            throw new MappingException('At least one entity translation is required');
+        }
+        foreach (array_keys($translations) as $language) {
+            LanguageMap::assertLanguage($language);
+        }
+        $primary = $this->config->language() ?? array_key_first($translations);
+
+        return $translations[$primary] ?? reset($translations);
+    }
+
     /** @param Entity $entity */
     public function itemId(array $entity): string
     {
@@ -97,7 +122,7 @@ final class ResourceMapping
 
         $summary = $this->config->summaryMapping();
         if ($summary !== null) {
-            $value = $this->text($entity, $summary['field'], $translations, $summary['html']);
+            $value = $this->text($entity, $summary['field'], $translations, $summary['html'] ? $this->html->sanitize(...) : null);
             if (!$value->isEmpty()) {
                 $resource->setSummary($value);
             }
@@ -105,18 +130,30 @@ final class ResourceMapping
         foreach ($this->config->metadataMappings() as $mapping) {
             $value = $mapping['terms']
                 ? $this->termLabels($entity, $mapping['field'])
-                : $this->text($entity, $mapping['field'], $translations, $mapping['html']);
+                : $this->text($entity, $mapping['field'], $translations, $mapping['html'] ? $this->html->sanitize(...) : null, $mapping['translatable']);
             if (!$value->isEmpty()) {
                 $resource->addMetadata(MetadataEntry::create($mapping['label'], $value));
             }
         }
 
+        // Credit lines and licence statements may be plain text or HTML: each stays what it is.
         $statement = $this->config->statementMapping();
-        $credit = $statement === null ? LanguageMap::empty() : $this->text($entity, $statement['value'], $translations, html: true);
-        $licence = $rights?->getStatement()?->map($this->html->sanitize(...));
+        $credit = $statement === null
+            ? LanguageMap::empty()
+            : $this->text($entity, $statement['value'], $translations, $this->html->sanitizeIfMarkup(...), $statement['translatable']);
+        $licence = $rights?->getStatement()?->map($this->html->sanitizeIfMarkup(...));
         if (!$credit->isEmpty() || ($licence !== null && !$licence->isEmpty())) {
             $required = RequiredStatement::create($statement['label'] ?? 'Attribution', $credit);
-            $resource->setRequiredStatement($licence === null ? $required : $required->appendValue($licence));
+            if ($licence !== null) {
+                // A plain credit joined to an HTML licence must become HTML as a whole (wrapped in
+                // <span>), or viewers would show the licence's tags as text.
+                $required = $required->appendValue($licence);
+                $required = RequiredStatement::create(
+                    $required->getLabel(),
+                    $required->getValue()->map(fn (string $v): string => $this->html->hasMarkup($v) ? $this->html->sanitize($v) : $v),
+                );
+            }
+            $resource->setRequiredStatement($required);
         }
         $resource->setRights($rights?->getRights());
         $this->links($resource, $entity);
@@ -185,6 +222,21 @@ final class ResourceMapping
      */
     public function resolveMedia(array $entity, string|\Closure $field): iterable
     {
+        foreach ($this->resolveReferences($entity, $field) as $path => ['media' => $result]) {
+            yield $path => $result;
+        }
+    }
+
+    /**
+     * As resolveMedia(), with the field reference each result came from.
+     *
+     * @param Entity $entity
+     * @param FieldSpec $field
+     *
+     * @return iterable<string, array{reference: array<string, mixed>, media: MediaResult}>
+     */
+    public function resolveReferences(array $entity, string|\Closure $field): iterable
+    {
         $name = FieldReader::name($field);
         foreach (FieldReader::references($entity, $field) as $index => $reference) {
             $path = sprintf('%s[%d]', $name, $index);
@@ -201,7 +253,7 @@ final class ResourceMapping
                 continue;
             }
             if ($result !== null) {
-                yield $path => $result;
+                yield $path => ['reference' => $reference, 'media' => $result];
             }
         }
     }
@@ -210,11 +262,16 @@ final class ResourceMapping
      * @param Entity $entity
      * @param LanguageSpec $field
      * @param Translations $translations
+     * @param (callable(string): string)|null $transform plain text when null
+     * @param bool $translatable false: read once from $entity and write as `none` (see MappingConfig::metadata())
      */
-    private function text(array $entity, string|array|\Closure $field, array $translations, bool $html = false): LanguageMap
+    private function text(array $entity, string|array|\Closure $field, array $translations, ?callable $transform = null, bool $translatable = true): LanguageMap
     {
-        $transform = $html ? $this->html->sanitize(...) : $this->html->toPlainText(...);
+        $transform ??= $this->html->toPlainText(...);
         $default = $this->config->language();
+        if (!$translatable && !is_array($field)) {
+            return LanguageFields::read($entity, $field, LanguageMap::NONE, $transform);
+        }
         if (is_string($field) && $translations !== []) {
             $values = LanguageFields::fromTranslations($translations, $field, $transform);
             $languages = array_keys($translations);

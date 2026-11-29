@@ -164,6 +164,221 @@ final class ResourceMappingTest extends TestCase
         $members->map($external);
     }
 
+    public function testCollectionTranslationsPreserveCollectionAndMemberLanguages(): void
+    {
+        $ids = new TemplateIdStrategy(self::BASE);
+        $memberConfig = MappingConfig::create()
+            ->defaultLanguage('en')
+            ->label('title')
+            ->coverImage('cover')
+            ->externalManifest('external');
+        $members = new ManifestMapper($ids, $memberConfig, self::media());
+        $config = MappingConfig::create()
+            ->defaultLanguage('en')
+            ->label('title')
+            ->summary('body', html: true)
+            ->members('items')
+            ->thumbnail('cover');
+        $mapper = new CollectionMapper($ids, $config, $members, self::media());
+
+        $member1 = [
+            'cy' => ['nid' => 1, 'title' => 'Arbrawf Boston aderyn drycin Manaw, 1952'],
+            'en' => ['nid' => 1, 'title' => 'The Manx Shearwater Boston experiment, 1952', 'cover' => ['cover']],
+        ];
+        $member2 = [
+            'en' => ['nid' => 2, 'title' => 'External harbour', 'external' => [['uri' => 'https://outside.example/manifest']]],
+            'cy' => ['nid' => 2, 'title' => 'Harbwr allanol'],
+        ];
+        $member3 = [
+            'en' => ['nid' => 3, 'title' => 'English only item'],
+        ];
+        $collectionTranslations = [
+            'cy' => ['nid' => 9, 'title' => 'Casgliad arfordirol', 'body' => '<p>Disgrifiad Cymraeg</p>'],
+            'en' => [
+                'nid' => 9,
+                'title' => 'Coastal collection',
+                'body' => '<p>English description</p>',
+                'cover' => ['cover'],
+                'items' => [['target_id' => 2], ['target_id' => 1], ['target_id' => 3]],
+            ],
+        ];
+
+        $collection = $mapper->mapTranslations($collectionTranslations, [$member1, $member2, $member3]);
+        $json = self::serialize($collection);
+
+        self::assertSame($ids->collection(9), $json['id']);
+        self::assertSame(['cy' => ['Casgliad arfordirol'], 'en' => ['Coastal collection']], $json['label']);
+        self::assertSame(['cy' => ['<p>Disgrifiad Cymraeg</p>'], 'en' => ['<p>English description</p>']], $json['summary']);
+        self::assertSame('https://example.org/cover.jpg', $json['thumbnail'][0]['id']);
+        self::assertSame(
+            ['https://outside.example/manifest', $ids->manifest(1), $ids->manifest(3)],
+            array_column($json['items'], 'id'),
+        );
+        self::assertSame(['en' => ['External harbour'], 'cy' => ['Harbwr allanol']], $json['items'][0]['label']);
+        self::assertSame(
+            ['cy' => ['Arbrawf Boston aderyn drycin Manaw, 1952'], 'en' => ['The Manx Shearwater Boston experiment, 1952']],
+            $json['items'][1]['label'],
+        );
+        self::assertSame('https://example.org/cover.jpg', $json['items'][1]['thumbnail'][0]['id']);
+        self::assertSame(['en' => ['English only item']], $json['items'][2]['label']);
+
+        $ref = $members->mapReferenceTranslations($member1);
+        self::assertSame($ids->manifest(1), $ref->getId());
+        self::assertSame(
+            ['cy' => ['Arbrawf Boston aderyn drycin Manaw, 1952'], 'en' => ['The Manx Shearwater Boston experiment, 1952']],
+            $ref->getLabel()?->toArray(),
+        );
+        self::assertSame('https://example.org/cover.jpg', $ref->getThumbnails()[0]->getId());
+
+        $unorderedMapper = new CollectionMapper($ids, MappingConfig::create()->defaultLanguage('en')->label('title'), $members);
+        $unordered = self::serialize($unorderedMapper->mapTranslations($collectionTranslations, [$member1, $member2]));
+        self::assertSame([$ids->manifest(1), 'https://outside.example/manifest'], array_column($unordered['items'], 'id'));
+
+        $this->expectException(MappingException::class);
+        $mapper->mapTranslations([], []);
+    }
+
+    public function testTranscriptsAreAddedToTheRecordingCanvas(): void
+    {
+        $ids = new TemplateIdStrategy(self::BASE);
+        $config = MappingConfig::fromArray([
+            'label' => 'title',
+            'canvases' => ['cover', 'media'],
+            'transcripts' => [['field' => 'transcripts', 'for' => 'media', 'downloads' => true]],
+        ]);
+        $mapper = new ManifestMapper($ids, $config, self::media());
+        $item = [
+            'nid' => 7,
+            'title' => 'Interview',
+            'cover' => ['cover'],
+            'media' => ['pdf', 'video'],   // a sized document canvas first, so the recording isn't the first canvas
+            'transcripts' => [
+                ['target_id' => 'vtt-en', 'langcode' => 'en'],
+                ['target_id' => 'vtt-cy', 'langcode' => 'cy'],
+                ['target_id' => 'vtt-fr', 'langcode' => 'de'],   // the file's own language wins
+            ],
+        ];
+
+        // Serialised with the default embedAnnotations: false; the transcript page still comes out in full.
+        $json = self::serialize($mapper->map($item));
+        self::assertSame([], $mapper->issues());
+        $video = $json['items'][2];
+        self::assertSame($ids->canvas(7, 'video'), $video['id']);
+        self::assertArrayNotHasKey('annotations', $json['items'][0]);
+        self::assertArrayNotHasKey('annotations', $json['items'][1]);
+
+        $annotation = $video['annotations'][0]['items'][0];
+        self::assertSame('supplementing', $annotation['motivation']);
+        self::assertSame($video['id'], $annotation['target']);
+        self::assertSame('Choice', $annotation['body']['type']);
+        self::assertSame(
+            ['https://example.org/en.vtt', 'https://example.org/cy.vtt', 'https://example.org/fr.vtt'],
+            array_column($annotation['body']['items'], 'id'),
+        );
+        self::assertSame(['en', 'cy', 'fr'], array_column($annotation['body']['items'], 'language'));
+        self::assertSame(['https://example.org/en.vtt', 'https://example.org/cy.vtt', 'https://example.org/fr.vtt'], array_column($video['rendering'], 'id'));
+        self::assertSame(['en' => ['English']], $video['rendering'][0]['label']);
+        self::assertSame('text/vtt', $video['rendering'][0]['format']);
+
+        // One file is written as a single body, and without downloads there is no rendering.
+        $single = new ManifestMapper($ids, MappingConfig::create()->label('title')->canvases('media')->transcripts('transcripts', for: 'media'), self::media());
+        $json = self::serialize($single->map(['transcripts' => [['target_id' => 'vtt-cy', 'langcode' => 'cy']]] + $item));
+        $body = $json['items'][1]['annotations'][0]['items'][0]['body'];
+        self::assertSame(['id' => 'https://example.org/cy.vtt', 'type' => 'Text', 'label' => ['cy' => ['Cymraeg']], 'format' => 'text/vtt', 'language' => 'cy'], $body);
+        self::assertArrayNotHasKey('rendering', $json['items'][1]);
+
+        // No transcripts, no supplementing page.
+        $json = self::serialize($single->map(['transcripts' => []] + $item));
+        self::assertArrayNotHasKey('annotations', $json['items'][1]);
+
+        // No recording to put them on: skipped with a warning.
+        $json = self::serialize($single->map(['media' => ['cover']] + $item));
+        self::assertArrayNotHasKey('annotations', $json['items'][0]);
+        self::assertSame('mapping-transcript', $single->issues()[0]->rule);
+
+        // Something that isn't a text file.
+        try {
+            $single->map(['transcripts' => ['audio']] + $item);
+            self::fail('A transcript that is not a Text should throw');
+        } catch (MappingException $e) {
+            self::assertStringContainsString('transcripts[0]', $e->getMessage());
+        }
+
+        // for: must name a canvases() field.
+        $this->expectException(MappingException::class);
+        (new ManifestMapper($ids, MappingConfig::create()->label('title')->canvases('media')->transcripts('transcripts', for: 'field_video'), self::media()))
+            ->map($item);
+    }
+
+    public function testUntranslatedFieldsAreWrittenOnceAsLanguageNeutral(): void
+    {
+        $config = MappingConfig::fromArray([
+            'defaultLanguage' => 'en',
+            'label' => 'title',
+            'metadata' => [
+                ['field' => 'creator', 'label' => ['en' => 'Creator', 'cy' => 'Crëwr'], 'translatable' => false],
+                ['field' => 'notes', 'label' => ['en' => 'Notes']],
+            ],
+            'requiredStatement' => ['label' => ['en' => 'Attribution'], 'value' => 'credit', 'translatable' => false],
+            'canvases' => 'media',
+        ])->metadata(static fn (array $entity): string => 'Owner ' . $entity['nid'], label: ['en' => 'Contributed by'], translatable: false)
+            ->metadata(['en' => 'creator'], label: ['en' => 'Creator (English)'], translatable: false);
+        $mapper = new ManifestMapper(new TemplateIdStrategy(self::BASE), $config, self::media());
+        $json = self::serialize($mapper->mapTranslations([
+            'en' => ['nid' => 3, 'title' => 'Harbour', 'creator' => 'Jane Jones', 'notes' => 'A note', 'credit' => 'Museum', 'media' => ['video']],
+            'cy' => ['nid' => 3, 'title' => 'Harbwr', 'creator' => 'Jane Jones', 'notes' => 'Nodyn', 'credit' => 'Museum'],
+        ]));
+
+        self::assertSame(['none' => ['Jane Jones']], $json['metadata'][0]['value']);
+        self::assertSame(['en' => ['A note'], 'cy' => ['Nodyn']], $json['metadata'][1]['value']);
+        self::assertSame(['none' => ['Owner 3']], $json['metadata'][2]['value']);
+        self::assertSame(['en' => ['Jane Jones']], $json['metadata'][3]['value']);
+        self::assertSame(['none' => ['Museum']], $json['requiredStatement']['value']);
+
+        // Read from the primary translation, not whichever comes first.
+        $json = self::serialize($mapper->mapTranslations([
+            'cy' => ['nid' => 3, 'title' => 'Harbwr', 'creator' => 'Siân Jones', 'credit' => 'Amgueddfa'],
+            'en' => ['nid' => 3, 'title' => 'Harbour', 'creator' => 'Jane Jones', 'credit' => 'Museum', 'media' => ['video']],
+        ]));
+        self::assertSame(['none' => ['Jane Jones']], $json['metadata'][0]['value']);
+        self::assertSame(['none' => ['Museum']], $json['requiredStatement']['value']);
+    }
+
+    public function testRequiredStatementKeepsPlainTextPlain(): void
+    {
+        $rights = MapRightsResolver::fromField('licence', [
+            'plain' => RightsResult::statement(LanguageMap::from(['en' => 'All rights reserved'])),
+            'html' => RightsResult::statement(LanguageMap::from(['en' => '<a href="https://example.org/licence">Licence</a>'])),
+        ]);
+        $config = MappingConfig::create()->label('title')->canvases('media')
+            ->requiredStatement(['en' => 'Attribution'], ['en' => 'credit']);
+        $mapper = new ManifestMapper(new TemplateIdStrategy(self::BASE), $config, self::media(), rights: $rights);
+        $item = ['nid' => 1, 'title' => 'Item', 'media' => ['video']];
+
+        $credit = "Recording © Women's Archive Wales 2014.";
+        $json = self::serialize($mapper->map($item + ['credit' => $credit]));
+        self::assertSame([$credit], $json['requiredStatement']['value']['en']);
+
+        $json = self::serialize($mapper->map($item + ['credit' => $credit, 'licence' => 'plain']));
+        self::assertSame([$credit . ' All rights reserved'], $json['requiredStatement']['value']['en']);
+
+        // Plain credit, HTML licence: the joined value is HTML, so the credit's text is escaped.
+        $json = self::serialize($mapper->map($item + ['credit' => $credit, 'licence' => 'html']));
+        self::assertSame(
+            ['<span>Recording © Women&apos;s Archive Wales 2014. <a href="https://example.org/licence">Licence</a></span>'],
+            $json['requiredStatement']['value']['en'],
+        );
+
+        // A credit with markup is sanitised as HTML.
+        $json = self::serialize($mapper->map($item + ['credit' => 'Photo: <b>Jane</b> & <script>x()</script>friends']));
+        self::assertSame(['<span>Photo: <b>Jane</b> &amp; friends</span>'], $json['requiredStatement']['value']['en']);
+        $json = self::serialize($mapper->map($item + ['credit' => 'Photo: <b>Jane</b>', 'licence' => 'html']));
+        self::assertSame(
+            ['<span>Photo: <b>Jane</b></span> <a href="https://example.org/licence">Licence</a>'],
+            $json['requiredStatement']['value']['en'],
+        );
+    }
+
     private static function media(): MediaResolver
     {
         return new class implements MediaResolver {
@@ -178,6 +393,9 @@ final class ResourceMappingTest extends TestCase
                     'cover' => MediaResult::create('cover', $cover),
                     'pdf' => MediaResult::create('pdf', Text::create('https://example.org/document.pdf', 'application/pdf'), width: 640, height: 480),
                     'missing' => throw new IncompleteResourceException('Image', 'https://example.org/missing.jpg', ['width', 'height']),
+                    'vtt-en' => MediaResult::create('vtt-en', Text::create('https://example.org/en.vtt', 'text/vtt')->setLabel(['en' => 'English'])),
+                    'vtt-cy' => MediaResult::create('vtt-cy', Text::create('https://example.org/cy.vtt', 'text/vtt')->setLabel(['cy' => 'Cymraeg'])),
+                    'vtt-fr' => MediaResult::create('vtt-fr', Text::create('https://example.org/fr.vtt', 'text/vtt')->addLanguage('fr')),
                     default => null,
                 };
             }

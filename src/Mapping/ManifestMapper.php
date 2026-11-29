@@ -16,6 +16,7 @@ use Pcw\Iiif\Presentation\Model\Content\ContentResource;
 use Pcw\Iiif\Presentation\Model\Content\Image;
 use Pcw\Iiif\Presentation\Model\Content\Spatial;
 use Pcw\Iiif\Presentation\Model\Content\Temporal;
+use Pcw\Iiif\Presentation\Model\Content\Text;
 use Pcw\Iiif\Presentation\Model\Manifest;
 use Pcw\Iiif\Presentation\Model\ManifestReference;
 use Pcw\Iiif\Presentation\Validation\Violation;
@@ -51,15 +52,8 @@ final class ManifestMapper
     public function mapTranslations(array $translations): Manifest
     {
         $this->fields->resetIssues();
-        if ($translations === []) {
-            throw new MappingException('At least one entity translation is required');
-        }
-        foreach (array_keys($translations) as $language) {
-            LanguageMap::assertLanguage($language);
-        }
-        $primary = $this->config->language() ?? array_key_first($translations);
 
-        return $this->build($translations[$primary] ?? reset($translations), $translations);
+        return $this->build($this->fields->primaryTranslation($translations), $translations);
     }
 
     /** @param Entity $entity */
@@ -90,15 +84,46 @@ final class ManifestMapper
     }
 
     /**
+     * @param Translations $translations
+     * @internal Used to match translated collection member entities to the configured reference field.
+     */
+    public function itemIdFromTranslations(array $translations): string
+    {
+        return $this->fields->itemId($this->fields->primaryTranslation($translations));
+    }
+
+    /**
+     * Maps the abbreviated entry used by collections without building the member's canvases.
+     *
      * @param Entity $entity
-     * @internal Maps the abbreviated entry used by collections without building the member's canvases.
      */
     public function mapReference(array $entity): ManifestReference
+    {
+        return $this->buildReference($entity, []);
+    }
+
+    /**
+     * Maps the abbreviated entry used by collections from an entity's translations.
+     *
+     * @param Translations $translations
+     */
+    public function mapReferenceTranslations(array $translations): ManifestReference
+    {
+        $this->fields->resetIssues();
+
+        return $this->buildReference($this->fields->primaryTranslation($translations), $translations);
+    }
+
+    /**
+     * @param Entity $entity
+     * @param Translations $translations
+     */
+    private function buildReference(array $entity, array $translations): ManifestReference
     {
         $this->fields->resetIssues();
         $uri = $this->externalManifestUri($entity) ?? $this->ids->manifest($this->itemId($entity));
         $member = ManifestReference::create($uri);
-        $this->fields->describeReference($member, $entity);
+        $this->fields->describeReference($member, $entity, $translations);
         if ($member->getThumbnails() !== []) {
             return $member;
         }
@@ -140,10 +165,17 @@ final class ManifestMapper
         $this->fields->describe($manifest, $entity, $translations, $this->rights?->resolve($entity));
 
         $cover = $this->fields->image($entity, $this->config->fields()['coverImage'] ?? null);
-        foreach ($this->canvasMedia($entity) as $path => $result) {
-            $canvas = $this->canvas($manifest, $item, $path, $result);
-            $this->applyCover($canvas, $result, $cover instanceof Image ? $cover : null);
+        /** @var array<string, list<Canvas>> $canvasesByField */
+        $canvasesByField = [];
+        foreach ($this->config->canvasFields() as $field) {
+            $canvasesByField[$field] ??= [];
+            foreach ($this->fields->resolveMedia($entity, $field) as $path => $result) {
+                $canvas = $this->canvas($manifest, $item, $path, $result);
+                $this->applyCover($canvas, $result, $cover instanceof Image ? $cover : null);
+                $canvasesByField[$field][] = $canvas;
+            }
         }
+        $this->transcripts($entity, $canvasesByField);
         $onlyDocuments = $manifest->getItems() === [];
         foreach ($this->documentMedia($entity) as $path => ['media' => $result, 'paint' => $paint]) {
             foreach (self::contents($result) as $content) {
@@ -199,6 +231,65 @@ final class ManifestMapper
         foreach ($this->config->documentFields() as $mapping) {
             foreach ($this->fields->resolveMedia($entity, $mapping['field']) as $path => $media) {
                 yield $path => ['media' => $media, 'paint' => $mapping['paintWhenAlone']];
+            }
+        }
+    }
+
+    /**
+     * @param Entity $entity
+     * @param array<string, list<Canvas>> $canvasesByField
+     */
+    private function transcripts(array $entity, array $canvasesByField): void
+    {
+        foreach ($this->config->transcriptMappings() as $mapping) {
+            if (!array_key_exists($mapping['for'], $canvasesByField)) {
+                throw new MappingException(sprintf('transcripts("%s", for: "%s") needs canvases("%2$s")', $mapping['field'], $mapping['for']));
+            }
+            $files = [];
+            foreach ($this->fields->resolveReferences($entity, $mapping['field']) as $path => ['reference' => $reference, 'media' => $result]) {
+                $language = $reference[$mapping['languageKey']] ?? null;
+                foreach (self::contents($result) as $content) {
+                    if (!$content instanceof Text) {
+                        throw new MappingException("$path must resolve to a Text file (or a Choice of them)");
+                    }
+                    if ($content->getLanguages() === [] && is_string($language) && $language !== LanguageMap::NONE
+                        && LanguageMap::isValidLanguage($language)) {
+                        $content->addLanguage($language);
+                    }
+                    $files[] = $content;
+                }
+            }
+            if ($files === []) {
+                continue;
+            }
+
+            $canvas = null;
+            foreach ($canvasesByField[$mapping['for']] as $candidate) {
+                if ($candidate->getDuration() !== null) {
+                    $canvas = $candidate;
+                    break;
+                }
+            }
+            if ($canvas === null) {
+                $this->fields->addIssue(Violation::warning(
+                    $mapping['field'],
+                    sprintf('%s: no audio or video canvas from "%s" to add the transcripts to (skipped)', $mapping['field'], $mapping['for']),
+                    'mapping-transcript',
+                ));
+                continue;
+            }
+
+            $canvas->addTranscript($files);
+            if ($mapping['downloads']) {
+                foreach ($files as $file) {
+                    $canvas->addRendering(
+                        $file->getId(),
+                        $file->getLabel() ?? $file->getId(),
+                        $file->getFormat() ?? 'text/vtt',
+                        'Text',
+                        $file->getLanguages()[0] ?? null,
+                    );
+                }
             }
         }
     }

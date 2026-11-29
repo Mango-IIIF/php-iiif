@@ -553,8 +553,8 @@ $canvas = Canvas::forContent("$manifestId/canvas/301", $stream)
     "body": {
       "type": "Choice",
       "items": [
-        { "id": "https://video.example.org/harbour/en.vtt", "type": "Text", "format": "text/vtt", "label": { "en": ["English"] }, "language": ["en"] },
-        { "id": "https://video.example.org/harbour/cy.vtt", "type": "Text", "format": "text/vtt", "label": { "cy": ["Cymraeg"] }, "language": ["cy"] }
+        { "id": "https://video.example.org/harbour/en.vtt", "type": "Text", "format": "text/vtt", "label": { "en": ["English"] }, "language": "en" },
+        { "id": "https://video.example.org/harbour/cy.vtt", "type": "Text", "format": "text/vtt", "label": { "cy": ["Cymraeg"] }, "language": "cy" }
       ]
     },
     "target": "https://example.org/iiif/manifest/44/canvas/301"
@@ -562,7 +562,7 @@ $canvas = Canvas::forContent("$manifestId/canvas/301", $stream)
 }]
 ```
 
-The page goes in the Canvas's `annotations`, so it is written as an `{id, type}` reference unless you serialise with `embedAnnotations: true` (see [7.3](#73-attaching-annotations-embedded-or-referenced)). Embed it unless you serve the page at its URL. For full control, build the `Annotation` yourself and add it with `addSupplement()`.
+The page goes in the Canvas's `annotations`. Nothing serves it at its own URL, so it is always embedded, whatever `embedAnnotations` says (see [7.3](#73-attaching-annotations-embedded-or-referenced)). If you pass your own `pageId:` and serve the page there, it follows `embedAnnotations` instead. For full control, build the `Annotation` yourself and add it with `addSupplement()`. With `ManifestMapper`, `MappingConfig::transcripts()` does this from a field (see 5.1).
 
 ### 4.9 Chapters for audio and video
 
@@ -651,6 +651,9 @@ $config = MappingConfig::create()
     ->canvases('field_video')
     ->documents('field_documents', paintWhenAlone: true)   // always a rendering; also a Canvas if there's no other media
 
+    // WebVTT transcripts for the recording in field_video (a Choice when there are several; see 4.8)
+    ->transcripts('field_transcript', for: 'field_video', downloads: true)
+
     // cover image for audio/video (see 4.4 and 4.5)
     ->coverImage('field_cover')
 
@@ -688,6 +691,20 @@ $manifest = $mapper->mapTranslations([
     'cy' => $node->getTranslation('cy')->toArray(),
 ]);
 ```
+
+Some fields aren't translated: a creator's name, a date, a credit line. Read from every translation, the same text would be written under both `en` and `cy`. Mark them `translatable: false` and they are read once, from the primary translation, and written as language-neutral (`none`):
+
+```php
+// $config from above.
+$config
+    ->metadata('field_creator', label: ['en' => 'Creator', 'cy' => 'Crëwr'], translatable: false)
+    ->requiredStatement(label: ['en' => 'Attribution', 'cy' => 'Priodoliad'], value: 'field_credit', translatable: false);
+//   "value": { "none": ["Jane Jones"] }
+```
+
+To put an untranslated value under one language instead, give it as `['en' => 'field_credit']`.
+
+A credit line may be plain text or HTML. Plain text is written as it is, and text with markup is sanitised. When a `RightsResolver` adds an HTML licence to a plain credit, the joined value is written as HTML (`<span>…</span>`), so viewers show the link instead of its tags.
 
 `MappingConfig::fromArray()` accepts keys named after the fluent methods. Use a list for repeated settings and named argument maps for options with several arguments. For example, `['label' => 'title', 'summary' => ['field' => 'body', 'html' => true], 'canvases' => ['field_images', 'field_video']]`. Add callbacks with the fluent methods in PHP.
 
@@ -778,6 +795,7 @@ What the mapper does with media:
 - **Audio:** the sized `coverImage()` becomes the audio Canvas’s `accompanyingCanvas`, plus its `placeholderCanvas` if `coverImageAsPlaceholder(true)` is set.
 - **Video:** the sized `coverImage()` becomes the video Canvas’s `placeholderCanvas`. Without a sized cover, a sized `MediaResult` thumbnail is used.
 - **Thumbnails:** the cover, or else the first canvas's thumbnail, becomes the manifest `thumbnail` if there isn't one already.
+- **Transcripts:** each `transcripts()` reference is resolved by your `MediaResolver`, which returns a `Text` (e.g. `Text::create($url, 'text/vtt')->setLabel(…)`). The files go on the first audio or video Canvas from the `for:` field, as one `Choice` when there are several. A file without a language takes the reference's `langcode` (or the `languageKey:` you name). With no recording to put them on, they are skipped and `issues()` has a `mapping-transcript` warning.
 - **Documents:** each `documents()` reference becomes a `rendering`. With `paintWhenAlone: true`, it also becomes a Canvas when the entity has no other media. For a PDF, pass `width` and `height` to `MediaResult::create()` or provide a sized thumbnail.
 
 **Incomplete media.** If your `MediaResolver` builds content with `fromNullable()` and a value is missing, the resulting `IncompleteResourceException` stops the mapping by default. To leave that media out and carry on, record it instead:
@@ -859,9 +877,15 @@ $memberNids   = array_column($collectionNode->get('field_items')->getValue(), 't
 $memberArrays = array_map(fn ($n) => $n->toArray(), Node::loadMultiple($memberNids));
 
 $collection = $mapper->map($collectionNode->toArray(), members: $memberArrays);
+
+// With translations (langcode => entity array for both the collection and each member):
+// $collection = $mapper->mapTranslations(
+//     ['en' => $enCollection, 'cy' => $cyCollection],
+//     [['en' => $enMember, 'cy' => $cyMember]],
+// );
 ```
 
-The mapper matches the supplied entities to the IDs from `members()`. It includes the supplied members in field order and skips references with no supplied entity. Without `members()`, it follows the supplied iterable's order.
+The mapper matches the supplied entities to the IDs from `members()`. It includes the supplied members in field order and skips references with no supplied entity. Without `members()`, it follows the supplied iterable's order. Use `mapTranslations()` when the collection or its members are stored as per-language entity translations.
 
 ---
 
@@ -1005,6 +1029,20 @@ $serializer->serialize($page);
 
 Referenced pages keep manifests small and can be cached separately. Embedded pages save the client a request.
 
+A manifest often needs both: an item's annotations served at their own URL, and a transcript's page that has none. Decide per page, and the option only applies to pages that haven't decided:
+
+```php
+// $manifest and $serializer from above.
+$manifest->addAnnotationPage(
+    AnnotationPage::create('https://example.org/iiif/manifest/42/annotations')->referenced(),   // always {id, type}
+);
+$page->embedded();   // always in full
+
+$serializer->serialize($manifest);   // each page as it says; embedAnnotations no longer matters for these two
+```
+
+`addTranscript()` makes its own page embedded (see 4.8). An AnnotationPage is always written with `items`, `[]` when it has none, as the specification requires.
+
 ### 7.4 Annotations from entities
 
 If annotations are stored as entities (e.g. an annotation content type), `AnnotationMapper` maps them using `AnnotationMappingConfig`. Each method takes a field name, or a closure that is given the entity array.
@@ -1031,7 +1069,8 @@ $annotationConfig = AnnotationMappingConfig::create()
     ->resourceManifest('field_resource_manifest')     // for a link to another site's canvas: its manifest, written as partOf
     ->resourceLabel(['en' => 'field_resource_title_en', 'cy' => 'field_resource_title_cy'])   // names per language, lined up too
     ->creator(fn (array $e) => 'https://example.org/users/' . FieldReader::string($e, 'uid'), name: 'author_display_name')
-    ->created('created')->modified('changed');        // timestamps or date strings; modified is left out when equal
+    ->created('created')->modified('changed')         // timestamps or date strings; modified is left out when equal
+    ->status('moderation_state', ['pending' => 'Draft', 'rejected' => 'Rejected']);   // written as schema:creativeWorkStatus; unmapped states are left out
 
 $mapper = new AnnotationMapper(ids: $ids, config: $annotationConfig);
 
@@ -1073,7 +1112,7 @@ A resource URI with a media fragment (`…/canvas/m88#t=312,348`) becomes a `sou
 
 #### Saving annotations from an editor
 
-`AnnotationParser` turns annotation JSON into field values for the same config. The caller saves the result. Every configured writable field is returned, with empty ones as `[]`, so saving replaces the previous values. Unsupported shapes and values with no field throw `InvalidResourceException`. `id`, `creator`, `created` and `modified` are accepted because the site replaces them.
+`AnnotationParser` turns annotation JSON into field values for the same config. The caller saves the result. Every configured writable field is returned, with empty ones as `[]`, so saving replaces the previous values. Unsupported shapes and values with no field throw `InvalidResourceException`. `id`, `creator`, `created`, `modified` and `schema:creativeWorkStatus` are accepted and discarded because the site sets them.
 
 ```php
 use Pcw\Iiif\Presentation\Mapping\AnnotationParser;

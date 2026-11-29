@@ -14,6 +14,7 @@ final class AnnotationPage extends Resource
     private ?string $next = null;
     private ?string $prev = null;
     private ?int $startIndex = null;
+    private ?bool $embedded = null;
 
     private function __construct(?string $id)
     {
@@ -63,6 +64,51 @@ final class AnnotationPage extends Resource
     public function isEmpty(): bool
     {
         return $this->items === [];
+    }
+
+    /**
+     * Always write this page in full inside the resource that lists it in `annotations`, whatever
+     * SerializationOptions::$embedAnnotations says. For pages with no URL of their own, such as a
+     * transcript's supplementing page.
+     */
+    public function embedded(): self
+    {
+        $this->embedded = true;
+
+        return $this;
+    }
+
+    /**
+     * Always write this page as an {id, type} reference inside the resource that lists it in
+     * `annotations`, whatever SerializationOptions::$embedAnnotations says. For pages served at
+     * their own URL. Serialising the page itself still writes it in full.
+     */
+    public function referenced(): self
+    {
+        if ($this->id === null) {
+            throw new InvalidArgumentException('A referenced AnnotationPage needs an id');
+        }
+        $this->embedded = false;
+
+        return $this;
+    }
+
+    /**
+     * Go back to following SerializationOptions::$embedAnnotations.
+     */
+    public function embedAsConfigured(): self
+    {
+        $this->embedded = null;
+
+        return $this;
+    }
+
+    /**
+     * true: always embedded; false: always referenced; null: as SerializationOptions::$embedAnnotations says.
+     */
+    public function getEmbedding(): ?bool
+    {
+        return $this->embedded;
     }
 
     /**

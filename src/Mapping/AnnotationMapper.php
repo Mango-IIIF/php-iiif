@@ -105,6 +105,14 @@ final class AnnotationMapper
         $annotation->setCreated($created);
         $annotation->setModified($modified == $created ? null : $modified);
 
+        $status = self::first($entity, $this->config->getStatus());
+        if ($status !== null) {
+            $mapped = $this->config->getStatusMap()[$status] ?? null;
+            if ($mapped !== null && $mapped !== '') {
+                $annotation->setStatus($mapped);
+            }
+        }
+
         return $annotation;
     }
 

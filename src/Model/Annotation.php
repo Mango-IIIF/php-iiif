@@ -32,6 +32,7 @@ final class Annotation extends Resource
     private ?Software $generator = null;
     private ?\DateTimeImmutable $created = null;
     private ?\DateTimeImmutable $modified = null;
+    private ?string $status = null;
 
     private function __construct(string $id)
     {
@@ -230,6 +231,22 @@ final class Annotation extends Resource
     public function getModified(): ?\DateTimeImmutable
     {
         return $this->modified;
+    }
+
+    /**
+     * Lifecycle/moderation status, written as `schema:creativeWorkStatus` (e.g. "Draft", "Rejected").
+     * Null or an empty string removes it.
+     */
+    public function setStatus(?string $status): self
+    {
+        $this->status = $status === '' ? null : $status;
+
+        return $this;
+    }
+
+    public function getStatus(): ?string
+    {
+        return $this->status;
     }
 
     private static function utc(\DateTimeInterface $dateTime): \DateTimeImmutable

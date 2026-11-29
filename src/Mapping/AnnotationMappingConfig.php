@@ -110,6 +110,10 @@ final class AnnotationMappingConfig
     private string|\Closure|null $created = null;
     /** @var FieldSpec|null */
     private string|\Closure|null $modified = null;
+    /** @var FieldSpec|null */
+    private string|\Closure|null $status = null;
+    /** @var array<array-key, string> */
+    private array $statusMap = [];
     /** @var array<string, MotivationRule> */
     private array $rules = self::DEFAULT_RULES;
 
@@ -416,6 +420,21 @@ final class AnnotationMappingConfig
     }
 
     /**
+     * The annotation's moderation state, written as `schema:creativeWorkStatus`. Values missing
+     * from $map (such as "published") are left out.
+     *
+     * @param FieldSpec $spec
+     * @param array<array-key, string> $map stored state => written status, e.g. ['pending' => 'Draft', 'rejected' => 'Rejected']
+     */
+    public function status(string|\Closure $spec, array $map): self
+    {
+        $this->status = $spec;
+        $this->statusMap = $map;
+
+        return $this;
+    }
+
+    /**
      * Sets which fields a motivation may use, replacing its default rule.
      *
      * Each of $label, $body and $resources is one of UNUSED, OPTIONAL_ONE, OPTIONAL_MANY,
@@ -603,6 +622,18 @@ final class AnnotationMappingConfig
     public function getModified(): string|\Closure|null
     {
         return $this->modified;
+    }
+
+    /** @return FieldSpec|null */
+    public function getStatus(): string|\Closure|null
+    {
+        return $this->status;
+    }
+
+    /** @return array<array-key, string> */
+    public function getStatusMap(): array
+    {
+        return $this->statusMap;
     }
 
     /**

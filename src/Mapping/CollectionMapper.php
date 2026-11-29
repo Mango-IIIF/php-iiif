@@ -14,6 +14,7 @@ use Pcw\Iiif\Presentation\Validation\Violation;
  * Maps a collection entity and preloaded member entities to a Collection.
  *
  * @phpstan-import-type Entity from ResourceMapping
+ * @phpstan-import-type Translations from ResourceMapping
  */
 final class CollectionMapper
 {
@@ -35,37 +36,43 @@ final class CollectionMapper
      */
     public function map(array $collection, iterable $members): Collection
     {
+        return $this->build(
+            $collection,
+            [],
+            $members,
+            $this->members->itemId(...),
+            $this->mapMember(...),
+        );
+    }
+
+    /**
+     * @param Translations $collectionTranslations
+     * @param iterable<Translations> $memberTranslations
+     */
+    public function mapTranslations(array $collectionTranslations, iterable $memberTranslations): Collection
+    {
         $this->fields->resetIssues();
-        $result = Collection::create($this->ids->collection($this->fields->itemId($collection)));
-        $this->fields->describe($result, $collection);
-        $memberField = $this->config->fields()['members'] ?? null;
+        $collection = $this->fields->primaryTranslation($collectionTranslations);
 
-        if ($memberField === null) {
-            foreach ($members as $member) {
-                $result->addItem($this->mapMember($member));
-            }
-
-            return $result;
-        }
-
-        $byId = [];
-        foreach ($members as $member) {
-            $byId[$this->members->itemId($member)] = $member;
-        }
-        foreach (FieldReader::values($collection, $memberField, 'target_id', 'value') as $id) {
-            $member = $byId[(string) $id] ?? null;
-            if ($member !== null) {
-                $result->addItem($this->mapMember($member));
-            }
-        }
-
-        return $result;
+        return $this->build(
+            $collection,
+            $collectionTranslations,
+            $memberTranslations,
+            $this->members->itemIdFromTranslations(...),
+            $this->mapMemberTranslations(...),
+        );
     }
 
     /** @param Entity $entity */
     public function mapMember(array $entity): ManifestReference
     {
         return $this->members->mapReference($entity);
+    }
+
+    /** @param Translations $translations */
+    public function mapMemberTranslations(array $translations): ManifestReference
+    {
+        return $this->members->mapReferenceTranslations($translations);
     }
 
     /**
@@ -76,5 +83,43 @@ final class CollectionMapper
     public function issues(): array
     {
         return $this->fields->issues();
+    }
+
+    /**
+     * @template T
+     *
+     * @param Entity $collection
+     * @param Translations $translations
+     * @param iterable<T> $members
+     * @param callable(T): string $idOf
+     * @param callable(T): ManifestReference $mapMember
+     */
+    private function build(array $collection, array $translations, iterable $members, callable $idOf, callable $mapMember): Collection
+    {
+        $this->fields->resetIssues();
+        $result = Collection::create($this->ids->collection($this->fields->itemId($collection)));
+        $this->fields->describe($result, $collection, $translations);
+        $memberField = $this->config->fields()['members'] ?? null;
+
+        if ($memberField === null) {
+            foreach ($members as $member) {
+                $result->addItem($mapMember($member));
+            }
+
+            return $result;
+        }
+
+        $byId = [];
+        foreach ($members as $member) {
+            $byId[$idOf($member)] = $member;
+        }
+        foreach (FieldReader::values($collection, $memberField, 'target_id', 'value') as $id) {
+            $member = $byId[(string) $id] ?? null;
+            if ($member !== null) {
+                $result->addItem($mapMember($member));
+            }
+        }
+
+        return $result;
     }
 }

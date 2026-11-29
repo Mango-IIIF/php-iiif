@@ -14,7 +14,9 @@ use Pcw\Iiif\Presentation\Value\LanguageMap;
  * @phpstan-import-type LanguageInput from LanguageMap
  * @phpstan-type LanguageSpec FieldSpec|array<string, FieldSpec>
  * @phpstan-type TextMapping array{field: LanguageSpec, html: bool}
- * @phpstan-type MetadataMapping array{field: LanguageSpec, label: LanguageMap, html: bool, terms: bool}
+ * @phpstan-type MetadataMapping array{field: LanguageSpec, label: LanguageMap, html: bool, terms: bool, translatable: bool}
+ * @phpstan-type StatementMapping array{label: LanguageMap, value: LanguageSpec, translatable: bool}
+ * @phpstan-type TranscriptMapping array{field: string, for: string, languageKey: string, downloads: bool}
  */
 final class MappingConfig
 {
@@ -26,8 +28,10 @@ final class MappingConfig
     private ?array $summary = null;
     /** @var list<MetadataMapping> */
     private array $metadata = [];
-    /** @var array{label: LanguageMap, value: LanguageSpec}|null */
+    /** @var StatementMapping|null */
     private ?array $statement = null;
+    /** @var list<TranscriptMapping> */
+    private array $transcripts = [];
     /** @var array{homepage?: \Closure, seeAlso?: \Closure, rendering?: \Closure} */
     private array $links = [];
     /** @var list<string> */
@@ -56,7 +60,7 @@ final class MappingConfig
         $mapping = self::create();
         foreach ($config as $method => $value) {
             $calls = match ($method) {
-                'metadata', 'termMetadata', 'canvases', 'documents' => is_array($value) && array_is_list($value) ? $value : [$value],
+                'metadata', 'termMetadata', 'canvases', 'documents', 'transcripts' => is_array($value) && array_is_list($value) ? $value : [$value],
                 'defaultLanguage', 'missingLanguage', 'label', 'summary', 'requiredStatement', 'navDate',
                 'navPlace', 'members', 'thumbnail', 'coverImage', 'coverImageAsPlaceholder',
                 'externalManifest', 'search', 'itemId', 'incompleteMedia' => [$value],
@@ -70,7 +74,7 @@ final class MappingConfig
                         default => $call,
                     };
                 }
-                $named = is_array($call) && (in_array($method, ['metadata', 'termMetadata', 'requiredStatement', 'search'], true)
+                $named = is_array($call) && (in_array($method, ['metadata', 'termMetadata', 'requiredStatement', 'search', 'transcripts'], true)
                     || (in_array($method, ['summary', 'documents'], true) && array_key_exists('field', $call)));
                 $mapping->{$method}(...($named ? $call : [$call]));
             }
@@ -113,12 +117,17 @@ final class MappingConfig
     }
 
     /**
+     * With translatable: false, the value is not translated (a name, a date, a credit line): it is
+     * read once, from the primary entity, and written as language-neutral (`none`) instead of being
+     * repeated under every translation's language. A callback's plain return value is written as
+     * `none` too; a LanguageMap it returns, or a [lang => field] spec, is used as it is.
+     *
      * @param LanguageSpec $field
      * @param LanguageInput $label
      */
-    public function metadata(string|array|\Closure $field, LanguageMap|string|array $label, bool $html = false): self
+    public function metadata(string|array|\Closure $field, LanguageMap|string|array $label, bool $html = false, bool $translatable = true): self
     {
-        $this->metadata[] = ['field' => $field, 'label' => LanguageMap::coerce($label), 'html' => $html, 'terms' => false];
+        $this->metadata[] = ['field' => $field, 'label' => LanguageMap::coerce($label), 'html' => $html, 'terms' => false, 'translatable' => $translatable];
 
         return $this;
     }
@@ -126,18 +135,38 @@ final class MappingConfig
     /** @param LanguageInput $label */
     public function termMetadata(string|\Closure $field, LanguageMap|string|array $label): self
     {
-        $this->metadata[] = ['field' => $field, 'label' => LanguageMap::coerce($label), 'html' => false, 'terms' => true];
+        $this->metadata[] = ['field' => $field, 'label' => LanguageMap::coerce($label), 'html' => false, 'terms' => true, 'translatable' => true];
 
         return $this;
     }
 
     /**
+     * A value that contains markup is sanitised as HTML; plain text is written as plain text.
+     * translatable: false works as for metadata().
+     *
      * @param LanguageInput $label
      * @param LanguageSpec $value
      */
-    public function requiredStatement(LanguageMap|string|array $label, string|array|\Closure $value): self
+    public function requiredStatement(LanguageMap|string|array $label, string|array|\Closure $value, bool $translatable = true): self
     {
-        $this->statement = ['label' => LanguageMap::coerce($label), 'value' => $value];
+        $this->statement = ['label' => LanguageMap::coerce($label), 'value' => $value, 'translatable' => $translatable];
+
+        return $this;
+    }
+
+    /**
+     * Timed text (WebVTT captions or transcripts) for the recording mapped from $for: each
+     * reference in $field is resolved by the MediaResolver, which returns a Text (or a Choice of
+     * Texts), and they are added to the first audio or video Canvas from $for with
+     * Canvas::addTranscript(), as one Choice when there are several.
+     *
+     * A file with no language of its own gets the reference's $languageKey value (e.g. a
+     * `langcode` stored on each field item). With downloads: true, each file is also added to the
+     * Canvas's `rendering`.
+     */
+    public function transcripts(string $field, string $for, string $languageKey = 'langcode', bool $downloads = false): self
+    {
+        $this->transcripts[] = ['field' => $field, 'for' => $for, 'languageKey' => $languageKey, 'downloads' => $downloads];
 
         return $this;
     }
@@ -295,11 +324,20 @@ final class MappingConfig
 
     /**
      * @internal
-     * @return array{label: LanguageMap, value: LanguageSpec}|null
+     * @return StatementMapping|null
      */
     public function statementMapping(): ?array
     {
         return $this->statement;
+    }
+
+    /**
+     * @internal
+     * @return list<TranscriptMapping>
+     */
+    public function transcriptMappings(): array
+    {
+        return $this->transcripts;
     }
 
     /**

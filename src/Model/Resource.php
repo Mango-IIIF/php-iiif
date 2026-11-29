@@ -361,8 +361,9 @@ abstract class Resource
     }
 
     /**
-     * Attaches non-painting annotations. Whether the page is embedded or referenced
-     * is decided when serialising (SerializationOptions::$embedAnnotations).
+     * Attaches non-painting annotations. Whether the page is embedded or referenced is decided by
+     * the page (AnnotationPage::embedded() / referenced()), or else when serialising
+     * (SerializationOptions::$embedAnnotations).
      */
     public function addAnnotationPage(AnnotationPage $page): static
     {

@@ -17,9 +17,9 @@ use Pcw\Iiif\Presentation\Value\LanguageMap;
  * sends to be saved) into entity field values, using the same AnnotationMappingConfig. No HTTP and
  * no storage: the caller saves the fields.
  *
- * Only fields given by name can be written; Closure specs (and the key, creator and dates, which
- * the site sets itself) are skipped. Every configured field is returned, empty ones as [], so
- * saving the result replaces what was there.
+ * Only fields given by name can be written; Closure specs (and the key, creator, dates and
+ * moderation status, which the site sets itself) are skipped. Every configured field is returned,
+ * empty ones as [], so saving the result replaces what was there.
  *
  * Anything that has no field to go in is an error, never dropped: several motivations or targets,
  * text in a language without a field, an unknown body or selector type.
@@ -63,8 +63,12 @@ final class AnnotationParser
         /** @var array<string, mixed> $annotation */
         $fields = [];
         $this->blank($fields);
-        // id, creator and the dates are the site's to set, so they are accepted and replaced.
-        $this->unknown($annotation, ['@context', 'id', 'type', 'motivation', 'label', 'body', 'target', 'creator', 'created', 'modified', 'generator'], '');
+        // id, creator, dates and moderation status are the site's to set, so they are accepted and discarded.
+        $this->unknown($annotation, [
+            '@context', 'id', 'type', 'motivation', 'label', 'body', 'target',
+            'creator', 'created', 'modified', 'generator',
+            'schema:creativeWorkStatus', 'http://schema.org/creativeWorkStatus', 'https://schema.org/creativeWorkStatus',
+        ], '');
 
         $motivations = self::list($annotation['motivation'] ?? null);
         $motivation = null;

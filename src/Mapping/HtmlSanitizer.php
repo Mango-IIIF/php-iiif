@@ -31,6 +31,23 @@ final class HtmlSanitizer
         return str_starts_with($value, '<') && str_ends_with($value, '>');
     }
 
+    /**
+     * Whether $value contains any tag or comment, anywhere (not only at its ends, as isHtml() checks).
+     */
+    public function hasMarkup(string $value): bool
+    {
+        return preg_match('~<(?:/?[a-z][a-z0-9-]*(?:[\s/>]|$)|!--)~i', $value) === 1;
+    }
+
+    /**
+     * HTML stays HTML, sanitised (and wrapped in <span> if it doesn't start and end with a tag);
+     * plain text stays plain text. For values that may be either, such as a credit line.
+     */
+    public function sanitizeIfMarkup(string $value): string
+    {
+        return $this->hasMarkup($value) ? $this->sanitize($value) : $this->toPlainText($value);
+    }
+
     private function body(string $html): ?\DOMElement
     {
         $dom = new \DOMDocument();

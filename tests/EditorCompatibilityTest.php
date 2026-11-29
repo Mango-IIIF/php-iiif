@@ -4,17 +4,23 @@ declare(strict_types=1);
 
 namespace Pcw\Iiif\Presentation\Tests;
 
+use Pcw\Iiif\Presentation\Annotation\Selector\TextQuoteSelector;
 use Pcw\Iiif\Presentation\Exception\InvalidResourceException;
 use Pcw\Iiif\Presentation\Input\PresentationInput;
 use Pcw\Iiif\Presentation\Mapping\AnnotationMapper;
 use Pcw\Iiif\Presentation\Mapping\AnnotationMappingConfig;
 use Pcw\Iiif\Presentation\Mapping\AnnotationParser;
 use Pcw\Iiif\Presentation\Mapping\TemplateIdStrategy;
+use Pcw\Iiif\Presentation\Model\AnnotationPage;
 use Pcw\Iiif\Presentation\Model\Canvas;
+use Pcw\Iiif\Presentation\Model\Content\Text;
+use Pcw\Iiif\Presentation\Model\Content\Video;
 use Pcw\Iiif\Presentation\Model\Manifest;
 use Pcw\Iiif\Presentation\Model\Range;
+use Pcw\Iiif\Presentation\Search\SearchResponse;
 use Pcw\Iiif\Presentation\Serializer\SerializationOptions;
 use Pcw\Iiif\Presentation\Serializer\V3\Serializer;
+use Pcw\Iiif\Presentation\Validation\Validator;
 use PHPUnit\Framework\TestCase;
 
 final class EditorCompatibilityTest extends TestCase
@@ -155,6 +161,238 @@ final class EditorCompatibilityTest extends TestCase
             $this->assertInvalidTarget($parser, self::note($ids->canvas(42, 2) . '#t=3'), $context);
             $this->assertInvalidTarget($parser, self::note(self::EXTERNAL_CANVAS), $context);
         }
+    }
+
+    public function testModerationStatusIsMappedValidatedAndIgnoredOnParse(): void
+    {
+        $ids = new TemplateIdStrategy('https://example.org/iiif');
+        $config = self::config()->status('moderation_state', ['pending' => 'Draft', 'rejected' => 'Rejected']);
+        $mapper = new AnnotationMapper($ids, $config);
+        $parser = new AnnotationParser($ids, $config);
+        $serializer = new Serializer();
+        $validator = new Validator();
+
+        $base = [
+            'item' => 42,
+            'motivation' => 'commenting',
+            'target_canvas' => '30',
+            'selector' => 'xywh=pixel:10,20,30,40',
+            'text_en' => 'Preparing the meal on the rocks.',
+        ];
+        $pending = $base + ['nid' => 1, 'moderation_state' => 'pending'];
+        $rejected = $base + ['nid' => 2, 'moderation_state' => 'rejected'];
+        $published = $base + ['nid' => 3, 'moderation_state' => 'published'];
+        $unset = $base + ['nid' => 4];
+
+        $pendingAnn = $mapper->map($pending);
+        $rejectedAnn = $mapper->map($rejected);
+        $publishedAnn = $mapper->map($published);
+        $unsetAnn = $mapper->map($unset);
+
+        self::assertSame('Draft', $pendingAnn->getStatus());
+        self::assertSame('Rejected', $rejectedAnn->getStatus());
+        self::assertNull($publishedAnn->getStatus());
+        self::assertNull($unsetAnn->getStatus());
+
+        $pendingJson = $serializer->normalize($pendingAnn, new SerializationOptions(strict: true));
+        $rejectedJson = $serializer->normalize($rejectedAnn, new SerializationOptions(strict: true));
+        $publishedJson = $serializer->normalize($publishedAnn, new SerializationOptions(strict: true));
+        $unsetJson = $serializer->normalize($unsetAnn, new SerializationOptions(strict: true));
+
+        self::assertSame('Draft', $pendingJson['schema:creativeWorkStatus']);
+        self::assertSame('Rejected', $rejectedJson['schema:creativeWorkStatus']);
+        self::assertArrayNotHasKey('schema:creativeWorkStatus', $publishedJson);
+        self::assertArrayNotHasKey('schema:creativeWorkStatus', $unsetJson);
+
+        $pages = $mapper->mapPages([$pending, $rejected, $published], AnnotationMapper::GROUP_BY_ITEM);
+        $page = $pages[42];
+        self::assertSame([], $validator->validate($page));
+        self::assertTrue($validator->isValid($page));
+        $pageJson = $serializer->normalize($page, new SerializationOptions(strict: true));
+        self::assertSame('Draft', $pageJson['items'][0]['schema:creativeWorkStatus']);
+        self::assertSame('Rejected', $pageJson['items'][1]['schema:creativeWorkStatus']);
+        self::assertArrayNotHasKey('schema:creativeWorkStatus', $pageJson['items'][2]);
+
+        $expectedFields = $parser->parse($publishedJson);
+        self::assertArrayNotHasKey('moderation_state', $expectedFields);
+        self::assertSame($expectedFields, $parser->parse($pendingJson));
+        self::assertSame($expectedFields, $parser->parse($rejectedJson));
+
+        foreach (['http://schema.org/creativeWorkStatus', 'https://schema.org/creativeWorkStatus'] as $iri) {
+            $expanded = $publishedJson + [$iri => 'Draft'];
+            self::assertSame($expectedFields, $parser->parse($expanded));
+        }
+
+        $parserWithoutStatus = new AnnotationParser($ids, self::config());
+        self::assertSame($expectedFields, $parserWithoutStatus->parse($pendingJson));
+    }
+
+    public function testEmptyAnnotationPageAndSearchResponseIncludeItemsArray(): void
+    {
+        $serializer = new Serializer();
+        $validator = new Validator();
+        $pageId = 'https://example.org/iiif/3/item/42/annotations';
+        $page = AnnotationPage::create($pageId);
+
+        self::assertSame([], $validator->validate($page));
+        $normalized = $serializer->normalize($page, new SerializationOptions(strict: true));
+        self::assertArrayHasKey('items', $normalized);
+        self::assertSame([], $normalized['items']);
+        self::assertStringContainsString('"items":[]', $serializer->serialize($page));
+
+        $manifest = Manifest::create('https://example.org/iiif/3/item/42/manifest', 'An item')
+            ->addItem(Canvas::create('https://example.org/iiif/3/item/42/canvas/1', 100, 100))
+            ->addAnnotationPage($page);
+
+        $referenced = $serializer->normalize($manifest, new SerializationOptions(embedAnnotations: false, strict: true));
+        self::assertSame([['id' => $pageId, 'type' => 'AnnotationPage']], $referenced['annotations']);
+
+        $embedded = $serializer->normalize($manifest, new SerializationOptions(embedAnnotations: true, strict: true));
+        self::assertSame([], $embedded['annotations'][0]['items']);
+
+        $search = SearchResponse::create('https://example.org/iiif/3/item/42/search?q=none');
+        $searchJson = $serializer->normalize($search, new SerializationOptions(strict: true));
+        self::assertArrayHasKey('items', $searchJson);
+        self::assertSame([], $searchJson['items']);
+    }
+
+    public function testAnnotationPagesCanBeEmbeddedOrReferencedOneByOne(): void
+    {
+        $serializer = new Serializer();
+        $manifestId = 'https://example.org/iiif/3/item/42/manifest';
+        $canvas = Canvas::forContent(
+            'https://example.org/iiif/3/item/42/canvas/1',
+            Video::create('https://example.org/video.mp4', 'video/mp4', 640, 480, 25),
+        )->addTranscript(Text::create('https://example.org/en.vtt', 'text/vtt')->addLanguage('en'));
+        $comments = AnnotationPage::create('https://example.org/iiif/3/item/42/annotations')->referenced();
+        $manifest = Manifest::create($manifestId, 'An item')->addItem($canvas)->addAnnotationPage($comments);
+
+        foreach ([true, false] as $embed) {
+            $json = $serializer->normalize($manifest, new SerializationOptions(embedAnnotations: $embed, strict: true));
+            // The item's page is served at its own URL: always a reference, even though it's empty.
+            self::assertSame([['id' => $comments->getId(), 'type' => 'AnnotationPage']], $json['annotations']);
+            // The transcript's page has no URL of its own: always in full.
+            $page = $json['items'][0]['annotations'][0];
+            self::assertSame('https://example.org/iiif/3/item/42/canvas/1/page/supplementing', $page['id']);
+            self::assertSame('https://example.org/en.vtt', $page['items'][0]['body']['id']);
+        }
+
+        // Served on its own, a referenced page is written in full.
+        self::assertSame([], $serializer->normalize($comments)['items']);
+
+        // Pages left to the options follow them.
+        $plain = AnnotationPage::create('https://example.org/iiif/3/item/42/page/other');
+        $other = Manifest::create($manifestId, 'An item')->addItem(Canvas::create('https://example.org/c/1', 10, 10))->addAnnotationPage($plain);
+        self::assertSame(['id' => $plain->getId(), 'type' => 'AnnotationPage'], $serializer->normalize($other)['annotations'][0]);
+        self::assertSame([], $serializer->normalize($other, new SerializationOptions(embedAnnotations: true))['annotations'][0]['items']);
+        $plain->embedded();
+        self::assertArrayHasKey('items', $serializer->normalize($other)['annotations'][0]);
+        $plain->embedAsConfigured();
+        self::assertNull($plain->getEmbedding());
+        self::assertArrayNotHasKey('items', $serializer->normalize($other)['annotations'][0]);
+
+        // A transcript page with an ID of the caller's choosing follows the options.
+        $named = Canvas::create('https://example.org/c/2', duration: 10)
+            ->addTranscript(Text::create('https://example.org/cy.vtt', 'text/vtt'), pageId: 'https://example.org/c/2/transcripts');
+        self::assertArrayNotHasKey('items', $serializer->normalize($named)['annotations'][0]);
+
+        $this->expectException(\Pcw\Iiif\Presentation\Exception\InvalidArgumentException::class);
+        AnnotationPage::create()->referenced();
+    }
+
+    public function testTextQuoteSelectorFromMatchTrimsContextToWordBoundaries(): void
+    {
+        $welsh = "Ond rhannau o dyrau a muriau'r castell sy'n sefyll heddiw. Fe'i dinistrwyd yn 1295.";
+        $match = TextQuoteSelector::fromMatch($welsh, 'castell', context: 30);
+        self::assertNotNull($match);
+        self::assertSame('castell', $match->getExact());
+        self::assertSame("rhannau o dyrau a muriau'r ", $match->getPrefix());
+        self::assertSame(" sy'n sefyll heddiw. Fe'i", $match->getSuffix());
+        self::assertStringContainsString(($match->getPrefix() ?? '') . $match->getExact() . ($match->getSuffix() ?? ''), $welsh);
+
+        // Short text where neither side is truncated keeps both ends verbatim.
+        $short = 'The lighthouse before it was rebuilt';
+        $shortMatch = TextQuoteSelector::fromMatch($short, 'lighthouse', context: 30);
+        self::assertNotNull($shortMatch);
+        self::assertSame('The ', $shortMatch->getPrefix());
+        self::assertSame(' before it was rebuilt', $shortMatch->getSuffix());
+
+        // Cut landing on a word boundary keeps the complete boundary word without outer spaces.
+        $boundary = 'alpha beta gamma target delta epsilon zeta';
+        $boundaryMatch = TextQuoteSelector::fromMatch($boundary, 'target', context: 11);
+        self::assertNotNull($boundaryMatch);
+        self::assertSame('beta gamma ', $boundaryMatch->getPrefix());
+        self::assertSame(' delta', $boundaryMatch->getSuffix());
+
+        // Cut landing right before sentence punctuation preserves the complete word.
+        $punct = 'Much earlier text. The castell stood on the hill. Later it fell.';
+        $punctMatch = TextQuoteSelector::fromMatch($punct, 'castell', context: 18);
+        self::assertNotNull($punctMatch);
+        self::assertSame('earlier text. The ', $punctMatch->getPrefix());
+        self::assertSame(' stood on the hill', $punctMatch->getSuffix());
+
+        // Cut inside a Welsh apostrophe contraction drops the broken contraction.
+        $contraction = "Y castell sy'n sefyll heddiw. Fe'i dinistrwyd.";
+        $cutBeforeApostrophe = TextQuoteSelector::fromMatch($contraction, 'castell', context: 23);
+        self::assertNotNull($cutBeforeApostrophe);
+        self::assertSame(" sy'n sefyll heddiw.", $cutBeforeApostrophe->getSuffix());
+        $cutAfterApostrophe = TextQuoteSelector::fromMatch($contraction, 'castell', context: 24);
+        self::assertNotNull($cutAfterApostrophe);
+        self::assertSame(" sy'n sefyll heddiw.", $cutAfterApostrophe->getSuffix());
+
+        // Very small context where only a partial word fits drops the fragment cleanly.
+        $tiny = TextQuoteSelector::fromMatch('one two three', 'two', context: 2);
+        self::assertNotNull($tiny);
+        self::assertNull($tiny->getPrefix());
+        self::assertNull($tiny->getSuffix());
+
+        // A single long word with no spaces keeps its context window rather than discarding everything.
+        $longWord = 'Llanfairpwllgwyngyllgogerychwyrndrobwllllantysiliogogogoch';
+        $longMatch = TextQuoteSelector::fromMatch($longWord, 'chwyrn', context: 6);
+        self::assertNotNull($longMatch);
+        self::assertSame('gogery', $longMatch->getPrefix());
+        self::assertSame('drobwl', $longMatch->getSuffix());
+
+        // Zero context yields no prefix or suffix.
+        $zero = TextQuoteSelector::fromMatch($short, 'lighthouse', context: 0);
+        self::assertNotNull($zero);
+        self::assertSame('lighthouse', $zero->getExact());
+        self::assertNull($zero->getPrefix());
+        self::assertNull($zero->getSuffix());
+    }
+
+    public function testTranscriptBodyUsesSingleLanguageStringAndRenderingUsesArray(): void
+    {
+        $canvas = Canvas::forContent(
+            'https://example.org/iiif/3/item/574604/canvas/8',
+            Video::create('https://stream.example.org/video.m3u8', 'application/vnd.apple.mpegurl', 1280, 720, 846.64),
+        );
+        $canvas->addTranscript(
+            Text::create('https://example.org/storage/transcripts/574604-en.vtt', 'text/vtt')
+                ->addLanguage('en')
+                ->setLabel(['en' => 'English transcript']),
+        );
+        $canvas->addRendering(
+            'https://example.org/storage/transcripts/574604-en.vtt',
+            ['en' => 'English transcript'],
+            'text/vtt',
+            language: 'en',
+        );
+
+        $manifest = Manifest::create('https://example.org/iiif/3/item/574604/manifest', ['en' => 'Interview'])
+            ->addItem($canvas);
+        $normalized = (new Serializer())->normalize($manifest, new SerializationOptions(embedAnnotations: true, strict: true));
+
+        self::assertSame('en', $normalized['items'][0]['annotations'][0]['items'][0]['body']['language']);
+        self::assertSame(['en'], $normalized['items'][0]['rendering'][0]['language']);
+
+        $bilingual = Text::create('https://example.org/storage/transcripts/both.vtt', 'text/vtt')
+            ->addLanguage('en')
+            ->addLanguage('cy');
+        $multiCanvas = Canvas::create('https://example.org/iiif/3/item/1/canvas/1', duration: 10)
+            ->addTranscript($bilingual);
+        $multiNormalized = (new Serializer())->normalize($multiCanvas, new SerializationOptions(embedAnnotations: true));
+        self::assertSame(['en', 'cy'], $multiNormalized['annotations'][0]['items'][0]['body']['language']);
     }
 
     /**

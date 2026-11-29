@@ -53,9 +53,10 @@ use Pcw\Iiif\Presentation\Value\NavPlace;
  * Rules applied everywhere:
  * - `@context` only on the top-level resource, with the Presentation context last; the navPlace
  *   and GeoJSON contexts are added when navPlace or a Feature body is written;
- * - empty values (null, [], empty language maps) are left out, except a Canvas's `items`;
+ * - empty values (null, [], empty language maps) are left out, except a Canvas's or AnnotationPage's `items`;
  * - single bodies, targets, motivations and selectors are written as a value, several as an array;
- * - `annotations` pages are written as {id, type} references unless embedAnnotations is set;
+ * - `annotations` pages are written as {id, type} references unless embedAnnotations is set, or
+ *   the page itself says otherwise (AnnotationPage::embedded() / referenced());
  * - Collection members are written in reduced form (id, type, label, thumbnail, navDate, navPlace).
  */
 final class Serializer implements SerializerInterface
@@ -307,7 +308,7 @@ final class Serializer implements SerializerInterface
             'prev' => $page->getPrev(),
             'items' => array_map(fn (Annotation $a): array => $this->annotation($a, $options), $page->getItems()),
             ...$page->getExtra(),
-        ]);
+        ], keep: ['items']);
     }
 
     /**
@@ -347,6 +348,7 @@ final class Serializer implements SerializerInterface
         return self::compact([
             ...$this->descriptive($annotation),
             'motivation' => self::oneOrMany($motivations),
+            'schema:creativeWorkStatus' => $annotation->getStatus(),
             'timeMode' => $annotation->getTimeMode()?->value,
             'created' => $annotation->getCreated()?->format('Y-m-d\TH:i:s\Z'),
             'modified' => $annotation->getModified()?->format('Y-m-d\TH:i:s\Z'),
@@ -481,7 +483,7 @@ final class Serializer implements SerializerInterface
         return self::compact([
             ...$this->descriptive($content),
             'format' => $content->getFormat(),
-            'language' => $content->getLanguages(),
+            'language' => self::oneOrMany($content->getLanguages()),
             'width' => $content instanceof Spatial ? $content->getWidth() : null,
             'height' => $content instanceof Spatial ? $content->getHeight() : null,
             'duration' => $content instanceof Temporal ? $content->getDuration() : null,
@@ -539,7 +541,7 @@ final class Serializer implements SerializerInterface
         $pages = [];
         foreach ($resource->getAnnotationPages() as $page) {
             $id = $page->getId();
-            $pages[] = ($options->embedAnnotations || $id === null)
+            $pages[] = (($page->getEmbedding() ?? $options->embedAnnotations) || $id === null)
                 ? $this->annotationPage($page, $options)
                 : ['id' => $id, 'type' => 'AnnotationPage'];
         }

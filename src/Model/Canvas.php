@@ -212,6 +212,10 @@ final class Canvas extends Resource
      * menu; give each one a language and a label. The annotation id defaults to
      * "{canvas}/annotation/transcript" ("…/transcript-2" etc. for further calls).
      *
+     * Without $pageId, the annotation goes in a page "{canvas}/page/supplementing" that is always
+     * embedded (AnnotationPage::embedded()), since nothing serves it at that URL. With $pageId,
+     * the page follows SerializationOptions::$embedAnnotations unless you say otherwise.
+     *
      * For a downloadable transcript that isn't timed (plain text, PDF), use addRendering() instead.
      *
      * @param Text|list<Text> $files at least one
@@ -291,6 +295,7 @@ final class Canvas extends Resource
 
     private function supplementingPage(?string $pageId): AnnotationPage
     {
+        $generated = $pageId === null;
         $pageId ??= $this->getId() . '/page/supplementing';
         foreach ($this->getAnnotationPages() as $page) {
             if ($page->getId() === $pageId) {
@@ -298,6 +303,10 @@ final class Canvas extends Resource
             }
         }
         $page = AnnotationPage::create($pageId);
+        if ($generated) {
+            // A made-up ID that nobody serves, so the page has to travel inside the manifest.
+            $page->embedded();
+        }
         $this->addAnnotationPage($page);
 
         return $page;
