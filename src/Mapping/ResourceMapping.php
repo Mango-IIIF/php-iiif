@@ -327,11 +327,14 @@ final class ResourceMapping
                     continue;
                 }
                 $url = trim($link['id']);
-                $label = $link['label'] ?? null;
-                $language = $link['language'] ?? null;
-                $format = $link['format'] ?? null;
-                $profile = $link['profile'] ?? null;
-                $type = $link['type'] ?? null;
+                /** @var \Pcw\Iiif\Presentation\Value\LanguageMap|string|array<string, list<string|null>|string|null>|null $label */
+                $label = ($link['label'] ?? null) instanceof LanguageMap || is_string($link['label'] ?? null) || is_array($link['label'] ?? null)
+                    ? $link['label']
+                    : null;
+                $language = is_string($link['language'] ?? null) ? $link['language'] : null;
+                $format = is_string($link['format'] ?? null) ? $link['format'] : null;
+                $profile = is_string($link['profile'] ?? null) ? $link['profile'] : null;
+                $type = is_string($link['type'] ?? null) ? $link['type'] : null;
                 match ($kind) {
                     'homepage' => $resource->addHomepage($url, $label, $language, $format ?? 'text/html'),
                     'seeAlso' => $resource->addSeeAlso($url, $format, $profile, $label, $type, $language),

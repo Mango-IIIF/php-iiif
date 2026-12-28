@@ -19,7 +19,8 @@ final readonly class InputResult
         public Collection|Range|array|null $resource,
         public ?array $data,
         public array $violations,
-    ) {}
+    ) {
+    }
 
     public function isValid(): bool
     {

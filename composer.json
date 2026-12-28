@@ -29,15 +29,11 @@
     "scripts": {
         "test": "phpunit tests",
         "stan": "phpstan analyse --no-progress",
-        "stan:required-args": "@php bin/check-required-args.php",
         "cs": "php-cs-fixer fix --dry-run --diff",
         "cs:fix": "php-cs-fixer fix",
-        "fetch-cookbook": "@php bin/fetch-cookbook.php",
-        "cookbook-data": "@php bin/generate-cookbook-data.php",
         "check": [
             "@cs",
             "@stan",
-            "@stan:required-args",
             "@test"
         ]
     },

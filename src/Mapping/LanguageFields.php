@@ -20,11 +20,25 @@ final class LanguageFields
     {
         if ($spec instanceof \Closure) {
             $raw = $spec($entity);
-            $values = match (true) {
-                $raw instanceof LanguageMap => $raw,
-                is_array($raw) && self::isLanguageMap($raw) => LanguageMap::from($raw),
-                default => LanguageMap::from([$defaultLanguage ?? LanguageMap::NONE => array_map(strval(...), FieldReader::values(['text' => $raw], 'text'))]),
-            };
+            if ($raw instanceof LanguageMap) {
+                $values = $raw;
+            } elseif (is_array($raw) && self::isLanguageMap($raw)) {
+                /** @var array<string, list<string|null>|string|null> $mapInput */
+                $mapInput = [];
+                foreach ($raw as $lang => $entry) {
+                    if (is_string($entry) || $entry === null) {
+                        $mapInput[(string) $lang] = $entry;
+                    } elseif (is_array($entry)) {
+                        $mapInput[(string) $lang] = array_values(array_map(
+                            static fn (mixed $v): ?string => is_scalar($v) ? (string) $v : null,
+                            $entry,
+                        ));
+                    }
+                }
+                $values = LanguageMap::from($mapInput);
+            } else {
+                $values = LanguageMap::from([$defaultLanguage ?? LanguageMap::NONE => array_map(strval(...), FieldReader::values(['text' => $raw], 'text'))]);
+            }
         } else {
             $fields = is_array($spec) ? $spec : [$defaultLanguage ?? LanguageMap::NONE => $spec];
             $values = [];

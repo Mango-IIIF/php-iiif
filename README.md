@@ -35,26 +35,28 @@ $manifest = Manifest::create('https://example.org/iiif/manifest/42', ['en' => 'H
 echo (new Serializer())->serialize($manifest);
 ```
 
-## Demos
+## Parsing Manifests
 
-See [demos/README.md](demos/README.md) for progressive PHP examples, Drupal item parsing, cookbook structures, and a sample-data search interface returning AnnotationPage.
+```php
+use Pcw\Iiif\Presentation\Parser\PresentationParser;
+
+$parser = new PresentationParser();
+$manifest = $parser->parseManifest($json, strict: true);
+```
 
 ## Documentation
 
 - [USAGE.md](USAGE.md): how to use the library, with examples
 - [API.md](API.md): every class and method
-- [wiki/](wiki/Home.md): adopter guides (People's Collection Wales)
 
 ## Development
 
 ```bash
 composer install
-composer test               # PHPUnit
-composer stan               # PHPStan, level max
-composer stan:required-args # checks that incomplete Video/Sound/Image calls are flagged by PHPStan
-composer cs                 # coding standard (PER-CS 2.0); composer cs:fix to apply
-composer fetch-cookbook     # download official IIIF Cookbook JSON for the conformance tests
-composer check              # all of the above except fetch-cookbook
+composer test   # PHPUnit
+composer stan   # PHPStan, level max
+composer cs     # coding standard (PER-CS 2.0); composer cs:fix to apply
+composer check  # cs, stan, and test
 ```
 
 ## Licence

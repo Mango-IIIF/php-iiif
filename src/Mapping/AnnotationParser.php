@@ -328,6 +328,7 @@ final class AnnotationParser
                 $this->problems[] = Violation::error($path, sprintf('A body of type %s cannot be stored; use TextualBody, SpecificResource or Text', is_string($type) ? $type : 'untyped'), 'parse-body');
                 continue;
             }
+            /** @var array<string, mixed> $body */
             $generator = self::generator($body['generator'] ?? null);
             $purpose = $body['purpose'] ?? null;
             if ($type === 'TextualBody' && $purpose === Motivation::Classifying->value
@@ -578,8 +579,12 @@ final class AnnotationParser
      */
     private function selector(mixed $selector): ?array
     {
-        $type = is_array($selector) ? ($selector['type'] ?? null) : null;
-        $value = is_array($selector) ? ($selector['value'] ?? null) : null;
+        if (!is_array($selector)) {
+            return $this->unknownSelector(null);
+        }
+        /** @var array<string, mixed> $selector */
+        $type = $selector['type'] ?? null;
+        $value = $selector['value'] ?? null;
 
         return match (true) {
             $type === 'FragmentSelector' && is_string($value) => ['fragment', $value],

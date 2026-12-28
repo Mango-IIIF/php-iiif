@@ -76,11 +76,22 @@ final class MappingConfig
                 }
                 $named = is_array($call) && (in_array($method, ['metadata', 'termMetadata', 'requiredStatement', 'search', 'transcripts'], true)
                     || (in_array($method, ['summary', 'documents'], true) && array_key_exists('field', $call)));
-                $mapping->{$method}(...($named ? $call : [$call]));
+                $args = $named ? $call : [$call];
+                self::dispatch($mapping, $method, $args);
             }
         }
 
         return $mapping;
+    }
+
+    /**
+     * @param array<array-key, mixed> $args
+     */
+    private static function dispatch(self $mapping, string $method, array $args): void
+    {
+        /** @var callable $callable */
+        $callable = [$mapping, $method];
+        $callable(...$args);
     }
 
     public function defaultLanguage(?string $lang): self

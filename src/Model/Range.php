@@ -16,8 +16,13 @@ use Pcw\Iiif\Presentation\Value\LanguageMap;
  */
 final class Range extends Resource
 {
+    use NavigationProperties;
+    use ViewingDirectionProperty;
+
     /** @var list<Range|CanvasSegment|SpecificResource> */
     private array $items = [];
+    private string|SpecificResource|null $start = null;
+    private ?AnnotationCollection $supplementary = null;
 
     private function __construct(string $id, private readonly ?IdSequence $ids)
     {
@@ -121,6 +126,39 @@ final class Range extends Resource
     public function getRanges(): array
     {
         return array_values(array_filter($this->items, static fn (Range|CanvasSegment|SpecificResource $item): bool => $item instanceof self));
+    }
+
+    /**
+     * The Canvas (or point within one) a client should start at when entering this Range.
+     */
+    public function setStart(Canvas|SpecificResource|string|null $start): self
+    {
+        $this->start = $start instanceof Canvas ? $start->getId() : $start;
+
+        return $this;
+    }
+
+    public function getStart(): string|SpecificResource|null
+    {
+        return $this->start;
+    }
+
+    /**
+     * An AnnotationCollection containing supplementary annotations for this Range (e.g. text
+     * associated with a Range in IIIF Presentation 3.0).
+     */
+    public function setSupplementary(AnnotationCollection|string|null $supplementary): self
+    {
+        $this->supplementary = is_string($supplementary)
+            ? AnnotationCollection::create($supplementary)
+            : $supplementary;
+
+        return $this;
+    }
+
+    public function getSupplementary(): ?AnnotationCollection
+    {
+        return $this->supplementary;
     }
 
     /**

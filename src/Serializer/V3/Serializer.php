@@ -19,7 +19,6 @@ use Pcw\Iiif\Presentation\Model\Annotation;
 use Pcw\Iiif\Presentation\Model\AnnotationCollection;
 use Pcw\Iiif\Presentation\Model\AnnotationPage;
 use Pcw\Iiif\Presentation\Model\Canvas;
-use Pcw\Iiif\Presentation\Model\CanvasSegment;
 use Pcw\Iiif\Presentation\Model\Collection;
 use Pcw\Iiif\Presentation\Model\Content\Choice;
 use Pcw\Iiif\Presentation\Model\Content\ContentResource;
@@ -63,9 +62,6 @@ final class Serializer implements SerializerInterface
 {
     private const JSON_FLAGS = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR;
 
-    /** @var list<string> extension contexts used by what has been written so far */
-    private array $usedContexts = [];
-
     public function __construct(
         private readonly ContextRegistry $contexts = new ContextRegistry(),
         private readonly Validator $validator = new Validator(),
@@ -98,15 +94,16 @@ final class Serializer implements SerializerInterface
             }
         }
 
-        $this->usedContexts = [];
+        /** @var list<string|array<string, string>> $usedContexts */
+        $usedContexts = [];
         if ($resource instanceof SearchResponse) {
-            $data = $this->searchResponse($resource, $options);
+            $data = $this->searchResponse($resource, $options, $usedContexts);
 
             return $options->includeContext ? ['@context' => SearchResponse::CONTEXT] + $data : $data;
         }
-        $data = $this->resource($resource, $options);
+        $data = $this->resource($resource, $options, $usedContexts);
         if ($options->includeContext) {
-            $data = ['@context' => $this->contexts->contextFor($resource, $this->usedContexts)] + $data;
+            $data = ['@context' => $this->contexts->contextFor($resource, $usedContexts)] + $data;
         }
 
         return $data;
@@ -117,9 +114,11 @@ final class Serializer implements SerializerInterface
      * pages, and the matches as contextualizing annotations in one embedded page. `items` is
      * always written, so no results is `items: []`.
      *
+     * @param list<string|array<string, string>> $usedContexts
+     *
      * @return array<string, mixed>
      */
-    private function searchResponse(SearchResponse $response, SerializationOptions $options): array
+    private function searchResponse(SearchResponse $response, SerializationOptions $options, array &$usedContexts): array
     {
         $page = static fn (?string $id): ?array => $id === null ? null : ['id' => $id, 'type' => 'AnnotationPage'];
         $collection = $response->getCollectionId();
@@ -135,6 +134,11 @@ final class Serializer implements SerializerInterface
             ],
         ], $response->getMatches());
 
+        $items = [];
+        foreach ($response->getResults() as $a) {
+            $items[] = $this->annotation($a, $options, $usedContexts);
+        }
+
         return self::compact([
             'id' => $response->getId(),
             'type' => 'AnnotationPage',
@@ -148,45 +152,54 @@ final class Serializer implements SerializerInterface
             ],
             'next' => $page($response->getNext()),
             'prev' => $page($response->getPrev()),
-            'items' => array_map(fn (Annotation $a): array => $this->annotation($a, $options), $response->getResults()),
+            'items' => $items,
             'annotations' => $matches === [] ? null : [['type' => 'AnnotationPage', 'items' => $matches]],
         ], ['items']);
     }
 
     /**
+     * @param list<string|array<string, string>> $usedContexts
+     *
      * @return array<string, mixed>
      */
-    private function resource(Resource $resource, SerializationOptions $options): array
+    private function resource(Resource $resource, SerializationOptions $options, array &$usedContexts): array
     {
         return match (true) {
-            $resource instanceof Collection => $this->collection($resource, $options),
-            $resource instanceof Manifest => $this->manifest($resource, $options),
-            $resource instanceof Canvas => $this->canvas($resource, $options),
-            $resource instanceof Range => $this->range($resource, $options),
-            $resource instanceof AnnotationCollection => $this->annotationCollection($resource, $options),
-            $resource instanceof AnnotationPage => $this->annotationPage($resource, $options),
-            $resource instanceof Annotation => $this->annotation($resource, $options),
-            $resource instanceof ContentResource => $this->content($resource, $options),
+            $resource instanceof Collection => $this->collection($resource, $options, $usedContexts),
+            $resource instanceof Manifest => $this->manifest($resource, $options, $usedContexts),
+            $resource instanceof Canvas => $this->canvas($resource, $options, $usedContexts),
+            $resource instanceof Range => $this->range($resource, $options, $usedContexts),
+            $resource instanceof AnnotationCollection => $this->annotationCollection($resource, $options, $usedContexts),
+            $resource instanceof AnnotationPage => $this->annotationPage($resource, $options, $usedContexts),
+            $resource instanceof Annotation => $this->annotation($resource, $options, $usedContexts),
+            $resource instanceof ContentResource => $this->content($resource, $options, $usedContexts),
             default => throw new InvalidArgumentException(sprintf('Serialising %s is not supported', $resource::class)),
         };
     }
 
     /**
+     * @param list<string|array<string, string>> $usedContexts
+     *
      * @return array<string, mixed>
      */
-    private function collection(Collection $collection, SerializationOptions $options): array
+    private function collection(Collection $collection, SerializationOptions $options, array &$usedContexts): array
     {
+        $items = [];
+        foreach ($collection->getItems() as $m) {
+            $items[] = $this->member($m, $options, $usedContexts);
+        }
+
         return self::compact([
-            ...$this->descriptive($collection),
+            ...$this->descriptive($collection, $options, $usedContexts),
             'navDate' => $collection->getNavDate()?->__toString(),
-            'navPlace' => $this->navPlace($collection->getNavPlace()),
+            'navPlace' => $this->navPlace($collection->getNavPlace(), $usedContexts),
             'viewingDirection' => $collection->getViewingDirection()?->value,
-            ...$this->linking($collection, $options),
+            ...$this->linking($collection, $options, $usedContexts),
             'services' => array_map($this->service(...), $collection->getTopLevelServices()),
-            'placeholderCanvas' => $this->optionalCanvas($collection->getPlaceholderCanvas(), $options),
-            'accompanyingCanvas' => $this->optionalCanvas($collection->getAccompanyingCanvas(), $options),
-            'items' => array_map(fn (Manifest|Collection|ManifestReference $m): array => $this->member($m, $options), $collection->getItems()),
-            'annotations' => $this->annotations($collection, $options),
+            'placeholderCanvas' => $this->optionalCanvas($collection->getPlaceholderCanvas(), $options, $usedContexts),
+            'accompanyingCanvas' => $this->optionalCanvas($collection->getAccompanyingCanvas(), $options, $usedContexts),
+            'items' => $items,
+            'annotations' => $this->annotations($collection, $options, $usedContexts),
             ...$collection->getExtra(),
         ]);
     }
@@ -194,161 +207,221 @@ final class Serializer implements SerializerInterface
     /**
      * A Collection member in reduced form.
      *
+     * @param list<string|array<string, string>> $usedContexts
+     *
      * @return array<string, mixed>
      */
-    private function member(Manifest|Collection|ManifestReference $member, SerializationOptions $options): array
+    private function member(Manifest|Collection|ManifestReference $member, SerializationOptions $options, array &$usedContexts): array
     {
+        $thumbnails = [];
+        foreach ($member->getThumbnails() as $t) {
+            $thumbnails[] = $this->content($t, $options, $usedContexts);
+        }
+
         return self::compact([
             'id' => $member->getId(),
             'type' => $member->getType(),
             'label' => self::languageMap($member->getLabel()),
-            'thumbnail' => array_map(fn (ContentResource $t): array => $this->content($t, $options), $member->getThumbnails()),
+            'thumbnail' => $thumbnails,
             'navDate' => $member->getNavDate()?->__toString(),
-            'navPlace' => $this->navPlace($member->getNavPlace()),
+            'navPlace' => $this->navPlace($member->getNavPlace(), $usedContexts),
         ]);
     }
 
     /**
+     * @param list<string|array<string, string>> $usedContexts
+     *
      * @return array<string, mixed>
      */
-    private function manifest(Manifest $manifest, SerializationOptions $options): array
+    private function manifest(Manifest $manifest, SerializationOptions $options, array &$usedContexts): array
     {
         $start = $manifest->getStart();
+        $canvases = [];
+        foreach ($manifest->getItems() as $c) {
+            $canvases[] = $this->canvas($c, $options, $usedContexts);
+        }
+        $structures = [];
+        foreach ($manifest->getStructures() as $r) {
+            $structures[] = $this->range($r, $options, $usedContexts);
+        }
 
         return self::compact([
-            ...$this->descriptive($manifest),
+            ...$this->descriptive($manifest, $options, $usedContexts),
             'navDate' => $manifest->getNavDate()?->__toString(),
-            'navPlace' => $this->navPlace($manifest->getNavPlace()),
+            'navPlace' => $this->navPlace($manifest->getNavPlace(), $usedContexts),
             'viewingDirection' => $manifest->getViewingDirection()?->value,
-            ...$this->linking($manifest, $options),
+            ...$this->linking($manifest, $options, $usedContexts),
             'start' => match (true) {
                 $start === null => null,
-                $start instanceof SpecificResource => $this->specificResource($start, $options),
+                $start instanceof SpecificResource => $this->specificResource($start, $options, $usedContexts),
                 default => ['id' => $start, 'type' => 'Canvas'],
             },
             'services' => array_map($this->service(...), $manifest->getTopLevelServices()),
-            'placeholderCanvas' => $this->optionalCanvas($manifest->getPlaceholderCanvas(), $options),
-            'accompanyingCanvas' => $this->optionalCanvas($manifest->getAccompanyingCanvas(), $options),
-            'items' => array_map(fn (Canvas $c): array => $this->canvas($c, $options), $manifest->getItems()),
-            'structures' => array_map(fn (Range $r): array => $this->range($r, $options), $manifest->getStructures()),
-            'annotations' => $this->annotations($manifest, $options),
+            'placeholderCanvas' => $this->optionalCanvas($manifest->getPlaceholderCanvas(), $options, $usedContexts),
+            'accompanyingCanvas' => $this->optionalCanvas($manifest->getAccompanyingCanvas(), $options, $usedContexts),
+            'items' => $canvases,
+            'structures' => $structures,
+            'annotations' => $this->annotations($manifest, $options, $usedContexts),
             ...$manifest->getExtra(),
         ]);
     }
 
     /**
+     * @param list<string|array<string, string>> $usedContexts
+     *
      * @return array<string, mixed>
      */
-    private function range(Range $range, SerializationOptions $options): array
+    private function range(Range $range, SerializationOptions $options, array &$usedContexts): array
     {
+        $start = $range->getStart();
+        $supplementary = $range->getSupplementary();
+        $items = [];
+        foreach ($range->getItems() as $item) {
+            $items[] = match (true) {
+                $item instanceof Range => $this->range($item, $options, $usedContexts),
+                $item instanceof SpecificResource => $this->specificResource($item, $options, $usedContexts),
+                default => ['id' => $item->getId(), 'type' => 'Canvas'],
+            };
+        }
+
         return self::compact([
-            ...$this->descriptive($range),
-            ...$this->linking($range, $options),
+            ...$this->descriptive($range, $options, $usedContexts),
+            'navDate' => $range->getNavDate()?->__toString(),
+            'navPlace' => $this->navPlace($range->getNavPlace(), $usedContexts),
+            'viewingDirection' => $range->getViewingDirection()?->value,
+            ...$this->linking($range, $options, $usedContexts),
+            'start' => match (true) {
+                $start === null => null,
+                $start instanceof SpecificResource => $this->specificResource($start, $options, $usedContexts),
+                default => ['id' => $start, 'type' => 'Canvas'],
+            },
+            'supplementary' => $supplementary === null ? null : ['id' => $supplementary->getId(), 'type' => 'AnnotationCollection'],
+            'placeholderCanvas' => $this->optionalCanvas($range->getPlaceholderCanvas(), $options, $usedContexts),
+            'accompanyingCanvas' => $this->optionalCanvas($range->getAccompanyingCanvas(), $options, $usedContexts),
             // Sub-ranges are embedded; canvases are written as references.
-            'items' => array_map(
-                fn (Range|CanvasSegment|SpecificResource $item): array => match (true) {
-                    $item instanceof Range => $this->range($item, $options),
-                    $item instanceof SpecificResource => $this->specificResource($item, $options),
-                    default => ['id' => $item->getId(), 'type' => 'Canvas'],
-                },
-                $range->getItems(),
-            ),
-            'annotations' => $this->annotations($range, $options),
+            'items' => $items,
+            'annotations' => $this->annotations($range, $options, $usedContexts),
             ...$range->getExtra(),
         ]);
     }
 
     /**
+     * @param list<string|array<string, string>> $usedContexts
+     *
      * @return array<string, mixed>
      */
-    private function canvas(Canvas $canvas, SerializationOptions $options): array
+    private function canvas(Canvas $canvas, SerializationOptions $options, array &$usedContexts): array
     {
+        $items = [];
+        foreach ($canvas->getItems() as $p) {
+            $items[] = $this->annotationPage($p, $options, $usedContexts);
+        }
+
         return self::compact([
-            ...$this->descriptive($canvas),
+            ...$this->descriptive($canvas, $options, $usedContexts),
             'width' => $canvas->getWidth(),
             'height' => $canvas->getHeight(),
             'duration' => $canvas->getDuration(),
             'navDate' => $canvas->getNavDate()?->__toString(),
-            'navPlace' => $this->navPlace($canvas->getNavPlace()),
-            ...$this->linking($canvas, $options),
-            'placeholderCanvas' => $this->optionalCanvas($canvas->getPlaceholderCanvas(), $options),
-            'accompanyingCanvas' => $this->optionalCanvas($canvas->getAccompanyingCanvas(), $options),
+            'navPlace' => $this->navPlace($canvas->getNavPlace(), $usedContexts),
+            ...$this->linking($canvas, $options, $usedContexts),
+            'placeholderCanvas' => $this->optionalCanvas($canvas->getPlaceholderCanvas(), $options, $usedContexts),
+            'accompanyingCanvas' => $this->optionalCanvas($canvas->getAccompanyingCanvas(), $options, $usedContexts),
             // Painting pages are always embedded. `items` is written even when empty, e.g. for a
             // page that is missing (IIIF Cookbook recipe 0283).
-            'items' => array_map(fn (AnnotationPage $p): array => $this->annotationPage($p, $options), $canvas->getItems()),
-            'annotations' => $this->annotations($canvas, $options),
+            'items' => $items,
+            'annotations' => $this->annotations($canvas, $options, $usedContexts),
             ...$canvas->getExtra(),
         ], keep: ['items']);
     }
 
     /**
+     * @param list<string|array<string, string>> $usedContexts
+     *
      * @return array<string, mixed>|null
      */
-    private function optionalCanvas(?Canvas $canvas, SerializationOptions $options): ?array
+    private function optionalCanvas(?Canvas $canvas, SerializationOptions $options, array &$usedContexts): ?array
     {
-        return $canvas === null ? null : $this->canvas($canvas, $options);
+        return $canvas === null ? null : $this->canvas($canvas, $options, $usedContexts);
     }
 
     /**
+     * @param list<string|array<string, string>> $usedContexts
+     *
      * @return array<string, mixed>
      */
-    private function annotationPage(AnnotationPage $page, SerializationOptions $options): array
+    private function annotationPage(AnnotationPage $page, SerializationOptions $options, array &$usedContexts): array
     {
         $collection = $page->getAnnotationCollection();
-        $linking = $this->linking($page, $options);
+        $linking = $this->linking($page, $options, $usedContexts);
         if ($collection !== null) {
-            $linking['partOf'] = [$this->annotationCollection($collection, $options), ...$linking['partOf']];
+            $linking['partOf'] = [$this->annotationCollection($collection, $options, $usedContexts), ...$linking['partOf']];
+        }
+        $items = [];
+        foreach ($page->getItems() as $a) {
+            $items[] = $this->annotation($a, $options, $usedContexts);
         }
 
         return self::compact([
-            ...$this->descriptive($page),
+            ...$this->descriptive($page, $options, $usedContexts),
             ...$linking,
             'startIndex' => $page->getStartIndex(),
             'next' => $page->getNext(),
             'prev' => $page->getPrev(),
-            'items' => array_map(fn (Annotation $a): array => $this->annotation($a, $options), $page->getItems()),
+            'items' => $items,
             ...$page->getExtra(),
         ], keep: ['items']);
     }
 
     /**
+     * @param list<string|array<string, string>> $usedContexts
+     *
      * @return array<string, mixed>
      */
-    private function annotationCollection(AnnotationCollection $collection, SerializationOptions $options): array
+    private function annotationCollection(AnnotationCollection $collection, SerializationOptions $options, array &$usedContexts): array
     {
         return self::compact([
-            ...$this->descriptive($collection),
+            ...$this->descriptive($collection, $options, $usedContexts),
             'total' => $collection->getTotal(),
             'first' => $collection->getFirst(),
             'last' => $collection->getLast(),
-            ...$this->linking($collection, $options),
+            ...$this->linking($collection, $options, $usedContexts),
             ...$collection->getExtra(),
         ]);
     }
 
     /**
+     * @param list<string|array<string, string>> $usedContexts
+     *
      * @return array<string, mixed>
      */
-    private function annotation(Annotation $annotation, SerializationOptions $options): array
+    private function annotation(Annotation $annotation, SerializationOptions $options, array &$usedContexts): array
     {
         $motivations = array_map(self::motivation(...), $annotation->getMotivations());
-        $bodies = array_map(fn (Body $b): array => $this->body($b, $options), $annotation->getBodies());
-        $targets = array_map(
-            fn (Canvas|SpecificResource|Reference|string $t): string|array => match (true) {
+        $bodies = [];
+        foreach ($annotation->getBodies() as $b) {
+            $bodies[] = $this->body($b, $options, $usedContexts);
+        }
+        $targets = [];
+        foreach ($annotation->getTargets() as $t) {
+            $targets[] = match (true) {
                 $t instanceof Canvas => $t->getId(),
-                $t instanceof SpecificResource => $this->specificResource($t, $options),
+                $t instanceof SpecificResource => $this->specificResource($t, $options, $usedContexts),
                 $t instanceof Reference => self::reference($t),
                 default => $t,
-            },
-            $annotation->getTargets(),
-        );
+            };
+        }
         $stylesheet = $annotation->getStylesheet();
         $creator = $annotation->getCreator();
+        $status = $annotation->getStatus();
+        if ($status !== null) {
+            $usedContexts[] = ContextRegistry::SCHEMA;
+        }
 
         return self::compact([
-            ...$this->descriptive($annotation),
+            ...$this->descriptive($annotation, $options, $usedContexts),
             'motivation' => self::oneOrMany($motivations),
-            'schema:creativeWorkStatus' => $annotation->getStatus(),
+            'schema:creativeWorkStatus' => $status,
             'timeMode' => $annotation->getTimeMode()?->value,
             'created' => $annotation->getCreated()?->format('Y-m-d\TH:i:s\Z'),
             'modified' => $annotation->getModified()?->format('Y-m-d\TH:i:s\Z'),
@@ -359,28 +432,32 @@ final class Serializer implements SerializerInterface
             'stylesheet' => $stylesheet !== null && $annotation->isStylesheetInline() ? ['type' => 'CssStylesheet', 'value' => $stylesheet] : $stylesheet,
             'body' => self::oneOrMany($bodies),
             'target' => self::oneOrMany($targets),
-            ...$this->linking($annotation, $options),
+            ...$this->linking($annotation, $options, $usedContexts),
             ...$annotation->getExtra(),
         ]);
     }
 
     /**
+     * @param list<string|array<string, string>> $usedContexts
+     *
      * @return array<string, mixed>
      */
-    private function body(Body $body, SerializationOptions $options): array
+    private function body(Body $body, SerializationOptions $options, array &$usedContexts): array
     {
+        if ($body instanceof Choice) {
+            $items = [];
+            foreach ($body->getItems() as $c) {
+                $items[] = $c instanceof TextualBody ? self::textualBody($c) : $this->content($c, $options, $usedContexts);
+            }
+
+            return ['type' => 'Choice', 'items' => $items];
+        }
+
         return match (true) {
-            $body instanceof ContentResource => $this->content($body, $options),
-            $body instanceof Choice => [
-                'type' => 'Choice',
-                'items' => array_map(
-                    fn (ContentResource|TextualBody $c): array => $c instanceof TextualBody ? self::textualBody($c) : $this->content($c, $options),
-                    $body->getItems(),
-                ),
-            ],
+            $body instanceof ContentResource => $this->content($body, $options, $usedContexts),
             $body instanceof TextualBody => self::textualBody($body),
-            $body instanceof SpecificResource => $this->specificResource($body, $options),
-            $body instanceof Feature => $this->feature($body),
+            $body instanceof SpecificResource => $this->specificResource($body, $options, $usedContexts),
+            $body instanceof Feature => $this->feature($body, $usedContexts),
             default => throw new InvalidArgumentException(sprintf('Serialising a %s body is not supported', $body::class)),
         };
     }
@@ -416,9 +493,11 @@ final class Serializer implements SerializerInterface
     }
 
     /**
+     * @param list<string|array<string, string>> $usedContexts
+     *
      * @return array<string, mixed>
      */
-    private function specificResource(SpecificResource $resource, SerializationOptions $options): array
+    private function specificResource(SpecificResource $resource, SerializationOptions $options, array &$usedContexts): array
     {
         $source = $resource->getSource();
         $purpose = $resource->getPurpose();
@@ -431,7 +510,7 @@ final class Serializer implements SerializerInterface
             'source' => match (true) {
                 $source instanceof Reference => self::reference($source),
                 $source instanceof TextualBody => self::textualBody($source),
-                $source instanceof ContentResource => $this->content($source, $options),
+                $source instanceof ContentResource => $this->content($source, $options, $usedContexts),
                 default => $source,
             },
             'selector' => self::oneOrMany(array_map(static fn (Selector $s): array => $s->toArray(), $resource->getSelectors())),
@@ -441,24 +520,28 @@ final class Serializer implements SerializerInterface
     }
 
     /**
+     * @param list<string|array<string, string>> $usedContexts
+     *
      * @return array<string, mixed>
      */
-    private function feature(Feature $feature): array
+    private function feature(Feature $feature, array &$usedContexts): array
     {
-        $this->usedContexts[] = ContextRegistry::GEOJSON;
+        $usedContexts[] = ContextRegistry::GEOJSON;
 
         return $feature->toArray();
     }
 
     /**
+     * @param list<string|array<string, string>> $usedContexts
+     *
      * @return array<string, mixed>|null
      */
-    private function navPlace(?NavPlace $navPlace): ?array
+    private function navPlace(?NavPlace $navPlace, array &$usedContexts): ?array
     {
         if ($navPlace === null) {
             return null;
         }
-        $this->usedContexts[] = ContextRegistry::NAVPLACE;
+        $usedContexts[] = ContextRegistry::NAVPLACE;
 
         return $navPlace->toArray();
     }
@@ -476,20 +559,22 @@ final class Serializer implements SerializerInterface
     }
 
     /**
+     * @param list<string|array<string, string>> $usedContexts
+     *
      * @return array<string, mixed>
      */
-    private function content(ContentResource $content, SerializationOptions $options): array
+    private function content(ContentResource $content, SerializationOptions $options, array &$usedContexts): array
     {
         return self::compact([
-            ...$this->descriptive($content),
+            ...$this->descriptive($content, $options, $usedContexts),
             'format' => $content->getFormat(),
             'language' => self::oneOrMany($content->getLanguages()),
             'width' => $content instanceof Spatial ? $content->getWidth() : null,
             'height' => $content instanceof Spatial ? $content->getHeight() : null,
             'duration' => $content instanceof Temporal ? $content->getDuration() : null,
             'profile' => $content->getProfile(),
-            ...$this->linking($content, $options),
-            'annotations' => $this->annotations($content, $options),
+            ...$this->linking($content, $options, $usedContexts),
+            'annotations' => $this->annotations($content, $options, $usedContexts),
             ...$content->getExtra(),
         ]);
     }
@@ -497,11 +582,17 @@ final class Serializer implements SerializerInterface
     /**
      * id, type and the descriptive and rights properties.
      *
+     * @param list<string|array<string, string>> $usedContexts
+     *
      * @return array<string, mixed>
      */
-    private function descriptive(Resource $resource): array
+    private function descriptive(Resource $resource, SerializationOptions $options, array &$usedContexts): array
     {
         $statement = $resource->getRequiredStatement();
+        $providers = [];
+        foreach ($resource->getProviders() as $agent) {
+            $providers[] = $this->agent($agent, $options, $usedContexts);
+        }
 
         return [
             'id' => $resource->getId(),
@@ -511,19 +602,26 @@ final class Serializer implements SerializerInterface
             'metadata' => self::metadata($resource->getMetadata()),
             'requiredStatement' => $statement === null ? null : self::pair($statement->getLabel(), $statement->getValue()),
             'rights' => $resource->getRights()?->__toString(),
-            'provider' => array_map($this->agent(...), $resource->getProviders()),
+            'provider' => $providers,
         ];
     }
 
     /**
      * thumbnail and the linking and behaviour properties.
      *
+     * @param list<string|array<string, string>> $usedContexts
+     *
      * @return array{thumbnail: list<array<string, mixed>>, homepage: list<array<string, mixed>>, seeAlso: list<array<string, mixed>>, rendering: list<array<string, mixed>>, service: list<array<string, mixed>>, partOf: list<array<string, mixed>>, behavior: list<string>}
      */
-    private function linking(Resource $resource, SerializationOptions $options): array
+    private function linking(Resource $resource, SerializationOptions $options, array &$usedContexts): array
     {
+        $thumbnails = [];
+        foreach ($resource->getThumbnails() as $t) {
+            $thumbnails[] = $this->content($t, $options, $usedContexts);
+        }
+
         return [
-            'thumbnail' => array_map(fn (ContentResource $t): array => $this->content($t, $options), $resource->getThumbnails()),
+            'thumbnail' => $thumbnails,
             'homepage' => array_map(self::linked(...), $resource->getHomepages()),
             'seeAlso' => array_map(self::linked(...), $resource->getSeeAlso()),
             'rendering' => array_map(self::linked(...), $resource->getRenderings()),
@@ -534,15 +632,17 @@ final class Serializer implements SerializerInterface
     }
 
     /**
+     * @param list<string|array<string, string>> $usedContexts
+     *
      * @return list<array<string, mixed>>
      */
-    private function annotations(Resource $resource, SerializationOptions $options): array
+    private function annotations(Resource $resource, SerializationOptions $options, array &$usedContexts): array
     {
         $pages = [];
         foreach ($resource->getAnnotationPages() as $page) {
             $id = $page->getId();
             $pages[] = (($page->getEmbedding() ?? $options->embedAnnotations) || $id === null)
-                ? $this->annotationPage($page, $options)
+                ? $this->annotationPage($page, $options, $usedContexts)
                 : ['id' => $id, 'type' => 'AnnotationPage'];
         }
 
@@ -550,16 +650,23 @@ final class Serializer implements SerializerInterface
     }
 
     /**
+     * @param list<string|array<string, string>> $usedContexts
+     *
      * @return array<string, mixed>
      */
-    private function agent(Agent $agent): array
+    private function agent(Agent $agent, SerializationOptions $options, array &$usedContexts): array
     {
+        $logos = [];
+        foreach ($agent->getLogos() as $l) {
+            $logos[] = $this->content($l, $options, $usedContexts);
+        }
+
         return self::compact([
             'id' => $agent->getId(),
             'type' => 'Agent',
             'label' => self::languageMap($agent->getLabel()),
             'homepage' => array_map(self::linked(...), $agent->getHomepages()),
-            'logo' => array_map(fn (ContentResource $l): array => $this->content($l, new SerializationOptions()), $agent->getLogos()),
+            'logo' => $logos,
             'seeAlso' => array_map(self::linked(...), $agent->getSeeAlso()),
         ]);
     }

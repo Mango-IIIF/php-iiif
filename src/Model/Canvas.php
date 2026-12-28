@@ -143,6 +143,17 @@ final class Canvas extends Resource
     }
 
     /**
+     * Adds a painting AnnotationPage directly to Canvas `items` (e.g. when preserving multiple
+     * painting pages or an empty painting page during parsing).
+     */
+    public function addPaintingPage(AnnotationPage $page): self
+    {
+        $this->items[] = $page;
+
+        return $this;
+    }
+
+    /**
      * Adds a fully built painting annotation (for when paint() isn't flexible enough).
      */
     public function addPaintingAnnotation(Annotation $annotation, ?string $pageId = null): self

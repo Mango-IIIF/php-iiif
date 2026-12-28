@@ -219,10 +219,11 @@ final class PresentationInput
             $this->fail($this->at($path, 'type'), 'Expected an Image thumbnail');
         }
         $id = $this->uri($image->id ?? null, $this->at($path, 'id'));
-        $format = $image->format ?? null;
-        if (property_exists($image, 'format') && !is_string($format)) {
+        $rawFormat = $image->format ?? null;
+        if (property_exists($image, 'format') && !is_string($rawFormat)) {
             $this->fail($this->at($path, 'format'), 'Expected a media type string');
         }
+        $format = is_string($rawFormat) ? $rawFormat : null;
         $size = [];
         if (property_exists($image, 'width') || property_exists($image, 'height')) {
             foreach (['width', 'height'] as $dimension) {

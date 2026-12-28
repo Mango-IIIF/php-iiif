@@ -118,7 +118,12 @@ final class FieldReader
         $references = [];
         foreach (self::items($entity, $spec) as $index => $item) {
             if (is_array($item) && $item !== []) {
-                $references[$index] = $item;
+                /** @var array<string, mixed> $normalized */
+                $normalized = [];
+                foreach ($item as $key => $value) {
+                    $normalized[(string) $key] = $value;
+                }
+                $references[$index] = $normalized;
             } elseif (is_int($item) || (is_string($item) && trim($item) !== '')) {
                 $references[$index] = ['target_id' => $item];
             }
