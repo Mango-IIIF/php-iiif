@@ -17,7 +17,7 @@ Build valid [IIIF Presentation API 3.0](https://iiif.io/api/presentation/3.0/) m
 composer require pcw/iiif-presentation
 ```
 
-Requires PHP 8.3+.
+Requires PHP 8.5+.
 
 ## Example
 

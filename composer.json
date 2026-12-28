@@ -6,7 +6,7 @@
     "license": "MIT",
     "keywords": ["iiif", "presentation-api", "manifest", "web-annotation", "annotation", "content-search", "drupal"],
     "require": {
-        "php": ">=8.3",
+        "php": ">=8.5",
         "ext-dom": "*",
         "ext-json": "*",
         "ext-mbstring": "*"

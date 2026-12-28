@@ -27,7 +27,7 @@ The examples here use a made-up collection at `https://example.org`. For a compl
 composer require pcw/iiif-presentation
 ```
 
-Requires PHP 8.3+ and the `json`, `dom` and `mbstring` extensions. There are no other runtime dependencies.
+Requires PHP 8.5+ and the `json`, `dom` and `mbstring` extensions. There are no other runtime dependencies.
 
 ---
 
