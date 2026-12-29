@@ -567,8 +567,18 @@ final class Validator
             }
         }
 
+        $canonical = $annotation->getCanonical();
+        if ($canonical !== null && !self::isHttpUri($canonical)) {
+            $violations[] = Violation::error(self::join($path, 'canonical'), sprintf('canonical "%s" must be an absolute http(s) URI', $canonical), 'annotation-canonical-uri');
+        }
+        foreach ($annotation->getVia() as $i => $via) {
+            if (!self::isHttpUri($via)) {
+                $violations[] = Violation::error(self::join($path, sprintf('via[%d]', $i)), sprintf('via "%s" must be an absolute http(s) URI', $via), 'annotation-via-uri');
+            }
+        }
+
         $bodies = $annotation->getBodies();
-        if ($bodies === []) {
+        if ($bodies === [] && $annotation->getBodyValue() === null) {
             foreach ($annotation->getMotivations() as $motivation) {
                 if (in_array($motivation, self::BODY_REQUIRED, true)) {
                     $violations[] = Violation::error(self::join($path, 'body'), sprintf('A %s annotation must have a body', $motivation->value), 'annotation-body');

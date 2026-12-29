@@ -23,7 +23,7 @@ use Pcw\Iiif\Presentation\Value\NavPlace;
 use Pcw\Iiif\Presentation\Value\RequiredStatement;
 
 /**
- * @internal Shared field handling for manifests, collections and member references.
+ * @internal Shared stateless field handling for manifests, collections and member references.
  *
  * @phpstan-import-type LanguageInput from LanguageMap
  * @phpstan-import-type FieldSpec from FieldReader
@@ -31,34 +31,16 @@ use Pcw\Iiif\Presentation\Value\RequiredStatement;
  * @phpstan-type Entity array<string, mixed>
  * @phpstan-type Translations array<string, Entity>
  */
-final class ResourceMapping
+final readonly class ResourceMapping
 {
-    private readonly HtmlSanitizer $html;
-    /** @var list<Violation> */
-    private array $issues = [];
+    private HtmlSanitizer $html;
 
     public function __construct(
-        private readonly MappingConfig $config,
-        private readonly ?MediaResolver $media,
-        private readonly ?TermResolver $terms,
+        private MappingConfig $config,
+        private ?MediaResolver $media,
+        private ?TermResolver $terms,
     ) {
         $this->html = new HtmlSanitizer();
-    }
-
-    public function resetIssues(): void
-    {
-        $this->issues = [];
-    }
-
-    /** @return list<Violation> */
-    public function issues(): array
-    {
-        return $this->issues;
-    }
-
-    public function addIssue(Violation $issue): void
-    {
-        $this->issues[] = $issue;
     }
 
     /**
@@ -105,14 +87,16 @@ final class ResourceMapping
     /**
      * @param Entity $entity
      * @param Translations $translations
+     * @param list<Violation> $issues
      */
     public function describe(
         Manifest|Collection $resource,
         array $entity,
         array $translations = [],
         ?RightsResult $rights = null,
+        array &$issues = [],
     ): void {
-        $this->describeReference($resource, $entity, $translations);
+        $this->describeReference($resource, $entity, $translations, $issues);
         if ($resource->getLabel() === null) {
             $spec = $this->config->fields()['label'] ?? null;
             $fields = is_array($spec) ? array_values($spec) : ($spec === null ? [] : [$spec]);
@@ -162,8 +146,9 @@ final class ResourceMapping
     /**
      * @param Entity $entity
      * @param Translations $translations
+     * @param list<Violation> $issues
      */
-    public function describeReference(Manifest|Collection|ManifestReference $resource, array $entity, array $translations = []): void
+    public function describeReference(Manifest|Collection|ManifestReference $resource, array $entity, array $translations = [], array &$issues = []): void
     {
         $fields = $this->config->fields();
         if (isset($fields['label'])) {
@@ -186,7 +171,7 @@ final class ResourceMapping
         } elseif ($place !== null) {
             $resource->setNavPlace(GeoPoint::fromField($entity, $place));
         }
-        $thumbnail = $this->image($entity, $fields['thumbnail'] ?? null);
+        $thumbnail = $this->image($entity, $fields['thumbnail'] ?? null, $issues);
         if ($thumbnail !== null) {
             $resource->addThumbnail($thumbnail);
         }
@@ -195,13 +180,14 @@ final class ResourceMapping
     /**
      * @param Entity $entity
      * @param FieldSpec|null $field
+     * @param list<Violation> $issues
      */
-    public function image(array $entity, string|\Closure|null $field): Image|UnsizedImage|null
+    public function image(array $entity, string|\Closure|null $field, array &$issues = []): Image|UnsizedImage|null
     {
         if ($field === null) {
             return null;
         }
-        foreach ($this->resolveMedia($entity, $field) as $path => $result) {
+        foreach ($this->resolveMedia($entity, $field, $issues) as $path => $result) {
             if ($result->content instanceof Image || $result->content instanceof UnsizedImage) {
                 return $result->content;
             }
@@ -217,12 +203,13 @@ final class ResourceMapping
     /**
      * @param Entity $entity
      * @param FieldSpec $field
+     * @param list<Violation> $issues
      *
      * @return iterable<string, MediaResult>
      */
-    public function resolveMedia(array $entity, string|\Closure $field): iterable
+    public function resolveMedia(array $entity, string|\Closure $field, array &$issues = []): iterable
     {
-        foreach ($this->resolveReferences($entity, $field) as $path => ['media' => $result]) {
+        foreach ($this->resolveReferences($entity, $field, $issues) as $path => ['media' => $result]) {
             yield $path => $result;
         }
     }
@@ -232,10 +219,11 @@ final class ResourceMapping
      *
      * @param Entity $entity
      * @param FieldSpec $field
+     * @param list<Violation> $issues
      *
      * @return iterable<string, array{reference: array<string, mixed>, media: MediaResult}>
      */
-    public function resolveReferences(array $entity, string|\Closure $field): iterable
+    public function resolveReferences(array $entity, string|\Closure $field, array &$issues = []): iterable
     {
         $name = FieldReader::name($field);
         foreach (FieldReader::references($entity, $field) as $index => $reference) {
@@ -249,7 +237,7 @@ final class ResourceMapping
                 if ($this->config->incompleteMediaPolicy() === IncompleteMedia::Throw) {
                     throw $e;
                 }
-                $this->issues[] = Violation::warning($path, "$path: " . $e->getMessage() . ' (skipped)', 'mapping-media');
+                $issues[] = Violation::warning($path, "$path: " . $e->getMessage() . ' (skipped)', 'mapping-media');
                 continue;
             }
             if ($result !== null) {

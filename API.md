@@ -1,24 +1,26 @@
 # pcw/iiif-presentation — API reference
 
-> **Status: design draft.** This lists the classes and methods we *plan* to support (see [PLAN.md](PLAN.md)). Nothing is implemented yet, and names may change during implementation. Worked examples are in [USAGE.md](USAGE.md).
+Complete reference for all public classes, methods, validation rules, and parsers in `pcw/iiif-presentation`. Worked examples are in [USAGE.md](USAGE.md).
 
-All classes live under `Pcw\Iiif\Presentation\`. The **Phase** shown for each section is the delivery phase from PLAN.md §6.
+All classes live under `Pcw\Iiif\Presentation\`.
 
 ## Contents
 
 1. [Conventions](#1-conventions)
 2. [Common resource methods](#2-common-resource-methods)
-3. [Resources](#3-resources): Collection, Manifest, Canvas, Range, AnnotationPage, AnnotationCollection, Annotation, ManifestReference, RawResource, Agent
+3. [Resources](#3-resources): Collection, Manifest, Canvas, Range, AnnotationPage, AnnotationCollection, Annotation, ManifestReference, Agent
 4. [Content resources](#4-content-resources): Image, Sound, Video, Text, Dataset, Model3d, Choice
 5. [Services](#5-services)
 6. [Annotation building blocks](#6-annotation-building-blocks): Motivation, TextualBody, SpecificResource, selectors
 7. [Values](#7-values)
 8. [Enums](#8-enums)
 9. [Serialisation](#9-serialisation)
-10. [Validation](#10-validation)
-11. [Content Search](#11-content-search)
-12. [Mapping (Drupal entity arrays)](#12-mapping-drupal-entity-arrays)
-13. [Exceptions](#13-exceptions)
+10. [Parsing (`Parser\PresentationParser`)](#10-parsing-parserpresentationparser)
+11. [Validation](#11-validation)
+12. [Content Search](#12-content-search)
+13. [Mapping (Drupal entity arrays)](#13-mapping-drupal-entity-arrays)
+14. [Exceptions](#14-exceptions)
+15. [Untrusted Presentation input](#untrusted-presentation-input)
 
 ---
 
@@ -128,6 +130,7 @@ These apply to every model class, so the tables below don't repeat them.
 | `paint(Body $content, ?string $annotationId = null, ?string $pageId = null, ?string $target = null)` | `items` | Creates the painting AnnotationPage and Annotation. Content is usually a content resource or `Choice`; a `TextualBody` paints text (cookbook recipe 0561) and a `SpecificResource` paints part of an image (recipe 0299). IDs default to `{canvas}/page/painting` and `{canvas}/annotation/painting` (`…/painting-2` for further content). The target defaults to the whole canvas. `$pageId` is only used when the first painting page is created. |
 | `paintedContent(): ?Body` | | The first painted body. |
 | `addPaintingAnnotation(Annotation $a)` | `items` | Full control instead of `paint()`. |
+| `addPaintingPage(AnnotationPage $page)` | `items` | Appends a prebuilt painting `AnnotationPage` (used by `PresentationParser` and custom multi-page canvases). |
 | `getItems(): list<AnnotationPage>` | | Painting pages. |
 | `addSupplement(Annotation $a, ?string $pageId = null)` | `annotations` | Adds the annotation to the Canvas's supplementing page, `{canvas}/page/supplementing` by default (created on first use). |
 | `addTranscript(Text\|list<Text> $files, ?string $annotationId = null, ?string $pageId = null)` | `annotations` | Timed captions or a transcript (WebVTT) as a `supplementing` annotation on the whole Canvas. One file is the body; several (one per language) become a `Choice` so viewers can offer a language menu. Give each file a language and a label. The ID defaults to `{canvas}/annotation/transcript` (`…/transcript-2` for further calls). Without `$pageId`, the page `{canvas}/page/supplementing` is always embedded (`AnnotationPage::embedded()`), since nothing serves it. Cookbook recipes 0219 and 0074. |
@@ -138,7 +141,7 @@ These apply to every model class, so the tables below don't repeat them.
 | `setNavDate`, `setNavPlace`, `setPlaceholderCanvas`, `setAccompanyingCanvas` | | As for Manifest. |
 | `reference(): array` | | `{id, type}`, for use as a target or `start`. |
 
-### 3.4 `Model\Range` — done (A/V tables of contents); `start`, `supplementary` and the navigation properties in Phase 3
+### 3.4 `Model\Range`
 
 | Method | Spec property | Notes |
 |---|---|---|
@@ -147,18 +150,18 @@ These apply to every model class, so the tables below don't repeat them.
 | `addChapter(LanguageMap $label, Canvas\|string\|null $canvas = null, ?float $start = null, ?float $end = null): Range` | `items` | Adds a sub-range with the next number from this Range's sequence and **returns the new chapter**, so you can nest further chapters in it. With a Canvas, the chapter points at it, or at `$start`–`$end` seconds of it. Only on numbered Ranges. |
 | `addItem(Range\|CanvasSegment\|SpecificResource $item)` | `items` | Sub-ranges are embedded; canvases are written as `{id, type: "Canvas"}` references. A `SpecificResource` with a selector lists part of a Canvas, e.g. an article's regions on a newspaper page (cookbook recipe 0025). |
 | `addCanvas(Canvas\|string $canvas, ?float $start = null, ?float $end = null)` | `items` | Written as `…/canvas/1#t=0,302.05`. With only `$start`, the segment runs to the end (`#t=3971.24`). |
-| `getItems(): list<Range\|CanvasSegment>` / `getRanges(): list<Range>` | | |
+| `getItems(): list<Range\|CanvasSegment\|SpecificResource>` / `getRanges(): list<Range>` | | |
+| `setStart(Canvas\|SpecificResource\|string\|null $start)` / `getStart()` | `start` | Canvas ID or `SpecificResource` marking where playback/display begins for this Range. |
+| `setSupplementary(AnnotationCollection\|string\|null $collection)` / `getSupplementary(): ?AnnotationCollection` | `supplementary` | Links a supplementary `AnnotationCollection` (or URI converted to one). |
+| `setNavDate(?NavDate $d)` / `getNavDate()` | `navDate` | Via `NavigationProperties`. |
+| `setNavPlace(?NavPlace $p)` / `getNavPlace()` | `navPlace` | Via `NavigationProperties`; adds the navPlace context. |
+| `setViewingDirection(?ViewingDirection $v)` / `getViewingDirection()` | `viewingDirection` | Via `ViewingDirectionProperty`. |
+| `setPlaceholderCanvas(?Canvas $c)` / `getPlaceholderCanvas()` | `placeholderCanvas` | Via `NavigationProperties`. |
+| `setAccompanyingCanvas(?Canvas $c)` / `getAccompanyingCanvas()` | `accompanyingCanvas` | Via `NavigationProperties`. |
+| `setPlaceholderImage(?Image $image, ?LanguageMap $label = null)` / `setAccompanyingImage(?Image $image, ?LanguageMap $label = null)` | `placeholderCanvas`, `accompanyingCanvas` | Convenience helpers that build a sized cover Canvas `{id}/placeholder` or `{id}/accompanying` and paint `$image` onto it. `null` removes it. |
 | `reference(): array` | | `{id, type}`. |
 
-`Model\CanvasSegment::create(Canvas|string $canvas, ?float $start = null, ?float $end = null)` checks that `$start ≥ 0` and `$end > $start`. The validator reports a Range with no items (error), no label (warning), a canvas that isn't in the Manifest (warning), a time segment on a canvas without a duration (error), and a segment that runs past the canvas duration (warning).
-
-Planned for Phase 3:
-
-| Method | Spec property | Notes |
-|---|---|---|
-| `setStart(Canvas\|SpecificResource\|string\|null $start)` | `start` | |
-| `setSupplementary(?AnnotationCollection $c)` | `supplementary` | |
-| `setNavDate`, `setNavPlace`, `setViewingDirection`, `setPlaceholderCanvas`, `setAccompanyingCanvas` | | |
+`Model\CanvasSegment::create(Canvas|string $canvas, ?float $start = null, ?float $end = null)` checks that `$start ≥ 0` and `$end > $start`. The validator reports a Range with no items (error), no label (warning), an invalid `start`/`supplementary` URI (error), a `start` or canvas not in the Manifest, a time segment on a canvas without a duration (error), and a segment that runs past the canvas duration (warning).
 
 ### 3.5 `Model\AnnotationPage` — done (`RawResource` items in Phase 2)
 
@@ -203,7 +206,10 @@ Planned for Phase 3:
 | `setCreator(string\|Agent\|null $c)` | `creator` | `Annotation\Agent::person(string $id, ?string $name = null)` writes a `Person` with an ID and optional display name. A string writes a URI. |
 | `setGenerator(?Software $s)` / `getGenerator(): ?Software` | `generator` | Software that produced the annotation. |
 | `setCreated(?DateTimeInterface $d)` / `setModified(?DateTimeInterface $d)` | `created`, `modified` | Written in UTC. |
-| `setStatus(?string $status)` / `getStatus(): ?string` | `schema:creativeWorkStatus` | Optional lifecycle/moderation status (e.g. `"Draft"`, `"Rejected"`). Null or empty removes it. |
+| `setStatus(?string $status)` / `getStatus(): ?string` | `schema:creativeWorkStatus` | Optional lifecycle/moderation status (e.g. `"Draft"`, `"Rejected"`). Null or empty removes it; setting it automatically includes `ContextRegistry::SCHEMA`. |
+| `setCanonical(?string $canonical)` / `getCanonical(): ?string` | `canonical` | Canonical URI identifying the annotation across copies or migrations. Validated as an absolute HTTP(S) URI. |
+| `addVia(string $uri)` / `setVia(?string $uri)` / `getVia(): list<string>` / `clearVia()` | `via` | Source URI(s) from which the annotation was derived. Serialised as a string (single) or array (multiple) and validated as absolute HTTP(S) URIs. |
+| `setBodyValue(?string $bodyValue)` / `getBodyValue(): ?string` | `bodyValue` | Plain-text W3C `bodyValue` string. Satisfies the validator's body requirement when no `body` objects are present. |
 
 ### 3.8 `Model\ManifestReference` — done
 
@@ -357,7 +363,7 @@ All services have `addService(Service $s)` for nested services. `ImageService3::
 
 `Annotation\Software`: `static create(string $name, ?string $id = null)`, written as `{id?, type: Software, name}`.
 
-### 6.4 Selectors (`Annotation\Selector\…`) — done
+### 6.4 Selectors (`Annotation\Selector\…`)
 
 | Class | Constructors | Output |
 |---|---|---|
@@ -365,9 +371,15 @@ All services have `addService(Service $s)` for nested services. `ImageService3::
 | `SvgSelector` | `create(string $svg)` | `{type: SvgSelector, value}`. The SVG is checked to be well-formed. |
 | `PointSelector` | `xy(int $x, int $y)`, `t(float $t)`, `create(?int $x, ?int $y, ?float $t)` | `{type: PointSelector, x, y, t}` |
 | `TextQuoteSelector` | `create(string $exact, ?string $prefix = null, ?string $suffix = null)`, `fromMatch(string $text, string $query, int $context = 30, bool $caseSensitive = false): ?TextQuoteSelector` | `{type: TextQuoteSelector, prefix, exact, suffix}`. `fromMatch` trims truncated prefix/suffix to word boundaries and returns `null` when there is no match. |
+| `TextPositionSelector` | `create(int $start, int $end)` (`0 <= start <= end`) | `{type: TextPositionSelector, start, end}` |
+| `CssSelector` | `create(string $value)` (non-empty CSS selector) | `{type: CssSelector, value}` |
+| `RangeSelector` | `create(Selector $startSelector, Selector $endSelector)` | `{type: RangeSelector, startSelector, endSelector}` |
 | `ImageApiSelector` | `create(?string $region = null, ?string $size = null, ?string $rotation = null, ?string $quality = null, ?string $format = null)` | `{type: ImageApiSelector, …}` |
 
-Every selector also has `toFragment(): ?string`, which returns the URI fragment form (`xywh=…`, `t=…`) when there is one.
+Every selector implements `Annotation\Selector\Selector`:
+- `getRefinedBy(): ?Selector` and `withRefinedBy(?Selector $selector): static` — immutable selector chaining (e.g. an `SvgSelector` refined by a temporal `FragmentSelector` for spatial annotations on video). Serialised recursively as `refinedBy`.
+- `toFragment(): ?string` — returns the URI fragment form (`xywh=…`, `t=…`) when there is one (returns `null` if refined by another selector).
+- `toArray(): array` — JSON-LD array representation.
 
 ---
 
@@ -439,31 +451,110 @@ All of these live in `Value\…`. Invalid input throws `InvalidArgumentException
 
 ### 9.3 `Serializer\ContextRegistry`
 
-| Method | Notes |
+| Method / Constant | Notes |
 |---|---|
+| `const PRESENTATION_3` | `'http://iiif.io/api/presentation/3/context.json'` |
+| `const NAVPLACE` | `'http://iiif.io/api/extension/navplace/context.json'` — added automatically when any `navPlace` is written. |
+| `const GEOJSON` | `'http://geojson.org/geojson-ld/geojson-context.jsonld'` — added automatically for a GeoJSON `Feature` annotation body. |
+| `const SCHEMA` | `['schema' => 'http://schema.org/']` — added automatically whenever an annotation writes `schema:creativeWorkStatus`. |
 | `static default(): ContextRegistry` | The Presentation 3 context only. |
-| `register(string $contextUri, callable $isUsed)` | `$isUsed(Resource $root): bool`, e.g. for a new extension. Registered contexts come before the presentation context. |
-| `contextFor(Resource $root, list<string> $used = []): string\|list<string>` | `$used` comes first. The serialiser passes the contexts of what it wrote: `NAVPLACE` (`http://iiif.io/api/extension/navplace/context.json`) when any `navPlace` is written, and `GEOJSON` (`http://geojson.org/geojson-ld/geojson-context.jsonld`) for a `Feature` body. A referenced annotation page doesn't bring its contexts with it; they are added when the page itself is served. |
+| `register(string\|array $context, callable $isUsed)` | `$isUsed(Resource $root): bool`, e.g. for a custom extension. Registered contexts come before the presentation context. |
+| `contextFor(Resource $root, list<string\|array<string, string>> $used = []): string\|list<string\|array<string, string>>` | `$used` comes first. The serialiser passes the contexts of what it wrote (`NAVPLACE`, `GEOJSON`, `SCHEMA`). A referenced annotation page doesn't bring its contexts with it; they are added when the page itself is served. |
 
 ---
 
-## 10. Validation
+## 10. Parsing (`Parser\PresentationParser`)
 
-### 10.1 `Validation\Validator` — Phase 1
+`Parser\PresentationParser` deserialises full IIIF Presentation 3.0 JSON-LD into the typed model hierarchy for inspection, modification, validation, and idempotent round-tripping.
 
 | Method | Notes |
 |---|---|
-| `validate(Resource\|SearchResponse $resource, ?Manifest $manifest = null): list<Violation>` | Walks the whole tree. The optional Manifest provides context for standalone Ranges. A reference to a missing Canvas in a known Manifest is an error. |
-| `isValid(Resource $resource): bool` | `true` if there are no `Error`s. Warnings are allowed. |
+| `__construct(int $maxBytes = 10_485_760, int $maxDepth = 128, Validator $validator = new Validator())` | Stateless/reentrant; byte limit (default 10 MiB) and JSON depth limit guard against oversized payloads. |
+| `parse(string\|array $input, bool $strict = false): Resource` | Dispatches on `type` (`Manifest`, `Collection`, `Canvas`, `Range`, `AnnotationPage`, `AnnotationCollection`, `Annotation`, or content resource). Throws `InvalidResourceException` on malformed input or (when `$strict` is `true`) any `Validator` error. |
+| `parseManifest(string\|array $input, bool $strict = false): Manifest` | Parses and asserts `type: "Manifest"`. |
+| `parseCollection(string\|array $input, bool $strict = false): Collection` | Parses and asserts `type: "Collection"`. |
+| `parseRange(string\|array $input, bool $strict = false): Range` | Parses and asserts `type: "Range"`. |
+| `parseCanvas(string\|array $input, bool $strict = false): Canvas` | Parses and asserts `type: "Canvas"`. |
+| `parseAnnotationPage(string\|array $input, bool $strict = false): AnnotationPage` | Parses and asserts `type: "AnnotationPage"`. |
+| `parseAnnotation(string\|array $input, bool $strict = false): Annotation` | Parses and asserts `type: "Annotation"`. |
+
+Unknown/extension properties on resources and services are preserved via `setExtra()` so custom JSON-LD fields survive round-trips.
+
+### `PresentationParser` vs `PresentationInput`
+
+| Aspect | `Parser\PresentationParser` | `Input\PresentationInput` |
+|---|---|---|
+| Intended input | Full IIIF Presentation 3.0 documents (Manifests, Collections, Canvases, Ranges, Annotations, services, `navPlace`, selectors) | Untrusted client/editor submissions of `Collection` listings, `Range`, or `structures` arrays |
+| Unknown properties | Preserved via `setExtra()` for round-trip fidelity | Rejected immediately with error rule `input-property` |
+| Text handling | Preserves HTML and language map values as given | Strips all HTML/entities/control chars to plain text (`input-sanitized` warning) |
+| Error reporting | Throws `InvalidResourceException` | Returns `InputResult` (`isValid()`, `violations`, `resource`, `data`, `toJson()`) |
+
+---
+
+## 11. Validation
+
+### 11.1 `Validation\Validator`
+
+Stateless/reentrant across calls.
+
+| Method | Notes |
+|---|---|
+| `validate(Resource\|SearchResponse $resource, ?Manifest $manifest = null): list<Violation>` | Walks the whole tree. The optional Manifest provides context for standalone Ranges. |
+| `isValid(Resource\|SearchResponse $resource, ?Manifest $manifest = null): bool` | `true` if there are no `Error`s. Warnings are allowed. |
 | `addRule(Rule $rule)` | Custom rules (`Validation\Rule` interface: `check(Resource $r, string $path): iterable<Violation>`). |
 
-### 10.2 `Validation\Violation`
+### 11.2 `Validation\Violation`
 
 Read-only properties: `Severity $severity`, `string $path` (e.g. `items[0].items[0].items[0].body.width`), `string $message`, `?string $rule`.
 
+### 11.3 Built-in validation rules
+
+| Rule | Severity | Trigger |
+|---|---|---|
+| `id-required` | Error | Non-`AnnotationPage` resource has no `id`. |
+| `id-uri` | Error | Resource `id`, Collection member `id`, or `Range::$supplementary` `id` is not an absolute `http(s)` URI. |
+| `link-uri` | Error | `homepage`, `seeAlso`, `rendering`, or `partOf` link `id` is not an absolute `http(s)` URI. |
+| `provider-uri` | Error | Provider `Agent` `id` is not an absolute `http(s)` URI. |
+| `provider-label` | Error | Provider `Agent` has an empty label. |
+| `service-uri` | Error | Service (or nested service) `id` is not an absolute `http(s)` URI. |
+| `behavior-target` | Error | A `Behavior` is used on a resource type that does not allow it under Presentation 3.0. |
+| `behavior-disjoint` | Error | Mutually exclusive behaviors (e.g. `paged` and `continuous`, `facing-pages` and `non-paged`, `auto-advance` and `no-auto-advance`) are combined on the same resource. |
+| `page-id` | Warning | An attached `AnnotationPage` has no `id` (can only be embedded, not referenced). |
+| `non-painting-motivation` | Error | An annotation inside `annotations` has motivation `painting`. |
+| `collection-label` | Error | `Collection` has no label. |
+| `collection-member-label` | Warning | `Collection` member has no label. |
+| `manifest-label` | Error | `Manifest` has no label. |
+| `manifest-items` | Error | `Manifest` has no Canvases. |
+| `duplicate-canvas-id` | Error | Two Canvases in a `Manifest` share the same `id`. |
+| `duplicate-range-id` | Error | Two Ranges in a `Manifest`'s `structures` tree share the same `id`. |
+| `manifest-start` | Warning | `Manifest::$start` does not match any Canvas in the Manifest. |
+| `range-label` | Warning | `Range` has no label. |
+| `range-items` | Error | `Range` has no items. |
+| `range-start-uri` | Error | `Range::$start` is not an absolute `http(s)` URI. |
+| `range-start` | Warning | `Range::$start` does not match any Canvas in the Manifest. |
+| `range-canvas-uri` | Error | `Range` item canvas reference is not an absolute `http(s)` URI. |
+| `range-canvas` | Error | `Range` item canvas reference is not a Canvas in the Manifest. |
+| `range-time` | Error / Warning | Error when a time segment targets a Canvas with no duration; Warning when it runs past the Canvas duration. |
+| `canvas-extent` | Error | `Canvas` has neither paired `width`/`height` nor `duration`. |
+| `painting-motivation` | Error | An annotation inside `Canvas::$items` does not have motivation `painting`. |
+| `painted-image-size` | Error | An `UnsizedImage` is painted on a Canvas (including as a `SpecificResource` source). |
+| `canvas-dimensions` | Error | Spatial content (`Image`, `Video`, or `SpecificResource` wrapping one) is painted on a Canvas without `width`/`height`. |
+| `canvas-duration` | Error | Temporal content (`Sound`, `Video`, `UnsizedVideo`, or `SpecificResource` wrapping one) is painted on a Canvas without `duration`. |
+| `cover-nesting` | Error | A `placeholderCanvas` or `accompanyingCanvas` has its own `placeholderCanvas` or `accompanyingCanvas`. |
+| `annotation-motivation` | Error | `Annotation` has no motivation. |
+| `annotation-target` | Error | `Annotation` has no target. |
+| `annotation-target-uri` | Error | `Annotation` target URI is not an absolute `http(s)` URI. |
+| `annotation-canonical-uri` | Error | `Annotation::$canonical` is not an absolute `http(s)` URI. |
+| `annotation-via-uri` | Error | An entry in `Annotation::$via` is not an absolute `http(s)` URI. |
+| `annotation-body` | Error | An annotation with a body-requiring motivation has neither `body` nor `bodyValue`. |
+| `annotation-linking-body` | Error | A `linking` annotation links to more than one non-text resource. |
+| `supplement-language` | Warning | A `supplementing` `Text` file (caption/transcript) has no language. |
+| `choice-items` | Error | `Choice` has no items. |
+| `choice-kinds` | Warning | `Choice` mixes different content types. |
+
 ---
 
-## 11. Content Search
+## 12. Content Search
 
 ### 11.1 `Search\SearchResponse` — done
 
@@ -480,7 +571,7 @@ A IIIF Content Search 2.0 response, serialised with `Serializer` (with the Searc
 
 ---
 
-## 12. Mapping (Drupal entity arrays)
+## 13. Mapping (Drupal entity arrays)
 
 The input is a **Drupal-normalised entity array** (`$entity->toArray()` or decoded REST JSON). Use `MappingConfig` for your field names and supply resolvers for site-specific lookups.
 
@@ -556,7 +647,7 @@ Starts empty. Every method returns `static`. Labels (`$label`) are `array<lang, 
 
 ---
 
-## 13. Exceptions
+## 14. Exceptions
 
 Every library exception implements `Exception\IiifException`.
 

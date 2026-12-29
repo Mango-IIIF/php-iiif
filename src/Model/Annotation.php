@@ -33,6 +33,10 @@ final class Annotation extends Resource
     private ?\DateTimeImmutable $created = null;
     private ?\DateTimeImmutable $modified = null;
     private ?string $status = null;
+    private ?string $canonical = null;
+    /** @var list<string> */
+    private array $via = [];
+    private ?string $bodyValue = null;
 
     private function __construct(string $id)
     {
@@ -247,6 +251,74 @@ final class Annotation extends Resource
     public function getStatus(): ?string
     {
         return $this->status;
+    }
+
+    /**
+     * Canonical URI identifying the annotation across copies or migrations (W3C Web Annotation).
+     * Null or an empty string removes it.
+     */
+    public function setCanonical(?string $canonical): self
+    {
+        $this->canonical = $canonical === '' ? null : $canonical;
+
+        return $this;
+    }
+
+    public function getCanonical(): ?string
+    {
+        return $this->canonical;
+    }
+
+    /**
+     * Adds a URI for a source from which this annotation was copied or derived (W3C Web Annotation).
+     */
+    public function addVia(string $uri): self
+    {
+        if ($uri !== '' && !in_array($uri, $this->via, true)) {
+            $this->via[] = $uri;
+        }
+
+        return $this;
+    }
+
+    /**
+     * Replaces all `via` URIs; null or an empty string clears them.
+     */
+    public function setVia(?string $uri): self
+    {
+        $this->via = $uri === null || $uri === '' ? [] : [$uri];
+
+        return $this;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getVia(): array
+    {
+        return $this->via;
+    }
+
+    public function clearVia(): self
+    {
+        $this->via = [];
+
+        return $this;
+    }
+
+    /**
+     * Plain-text body string written directly as `bodyValue` (W3C Web Annotation). Null removes it.
+     */
+    public function setBodyValue(?string $bodyValue): self
+    {
+        $this->bodyValue = $bodyValue;
+
+        return $this;
+    }
+
+    public function getBodyValue(): ?string
+    {
+        return $this->bodyValue;
     }
 
     private static function utc(\DateTimeInterface $dateTime): \DateTimeImmutable

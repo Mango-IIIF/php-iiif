@@ -11,6 +11,8 @@ use Pcw\Iiif\Presentation\Exception\InvalidArgumentException;
  */
 final class SvgSelector implements Selector
 {
+    use RefinableSelector;
+
     private function __construct(private readonly string $svg)
     {
     }
@@ -39,7 +41,7 @@ final class SvgSelector implements Selector
 
     public function toArray(): array
     {
-        return ['type' => 'SvgSelector', 'value' => $this->svg];
+        return $this->appendRefinedBy(['type' => 'SvgSelector', 'value' => $this->svg]);
     }
 
     public function toFragment(): ?string

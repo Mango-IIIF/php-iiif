@@ -429,8 +429,11 @@ final class Serializer implements SerializerInterface
                 ? self::compact(['id' => $creator->id, 'type' => 'Person', 'name' => $creator->name])
                 : $creator,
             'generator' => self::software($annotation->getGenerator()),
+            'canonical' => $annotation->getCanonical(),
+            'via' => self::oneOrMany($annotation->getVia()),
             'stylesheet' => $stylesheet !== null && $annotation->isStylesheetInline() ? ['type' => 'CssStylesheet', 'value' => $stylesheet] : $stylesheet,
             'body' => self::oneOrMany($bodies),
+            'bodyValue' => $annotation->getBodyValue(),
             'target' => self::oneOrMany($targets),
             ...$this->linking($annotation, $options, $usedContexts),
             ...$annotation->getExtra(),

@@ -17,7 +17,9 @@ The examples here use a made-up collection at `https://example.org`. For a compl
 7. [Annotations](#7-annotations)
 8. [Formatting annotation search results](#8-formatting-annotation-search-results)
 9. [Validation and errors](#9-validation-and-errors)
-10. [Serving it from Drupal](#10-serving-it-from-drupal)
+10. [Parsing and round-tripping IIIF 3.0 JSON](#10-parsing-and-round-tripping-iiif-30-json)
+11. [Serving it from Drupal](#11-serving-it-from-drupal)
+12. [Accepting untrusted collection and structures JSON](#accepting-untrusted-collection-and-structures-json)
 
 ---
 
@@ -982,6 +984,24 @@ $clip = Annotation::create($id, Motivation::Commenting)
     ->addBody(TextualBody::create('Interview begins', language: 'en'))
     ->setTarget(SpecificResource::forCanvas($audioCanvasId)->setSelector(FragmentSelector::time(32.0, 75.5)));   // t=32,75.5
 
+// Chaining selectors with refinedBy (e.g. a polygon on a video during a time span)
+$videoShape = SvgSelector::create('<svg xmlns="http://www.w3.org/2000/svg"><rect x="40" y="60" width="200" height="120"/></svg>')
+    ->withRefinedBy(FragmentSelector::time(10.0, 25.0));
+
+// TextPositionSelector, CssSelector, and RangeSelector
+use Pcw\Iiif\Presentation\Annotation\Selector\{TextPositionSelector, CssSelector, RangeSelector, TextQuoteSelector};
+
+$span = TextPositionSelector::create(12, 48);
+$domNode = CssSelector::create('article > p.lead');
+$rangeSel = RangeSelector::create(CssSelector::create('#part-1'), TextQuoteSelector::create('Conclusion'));
+
+// Provenance and plain-text bodyValue on Annotation
+$copied = Annotation::create($id, Motivation::Commenting)
+    ->setCanonical('https://canonical.example.org/annotations/8')
+    ->addVia('https://source.example.org/annotations/8')
+    ->setBodyValue('Copied plain-text note')
+    ->setTarget($canvasId);
+
 // An HTML body (written as given; clean CMS HTML first, see 3)
 TextualBody::create('<p>See <a href="https://example.org/stories/9">the full story</a></p>', language: 'en', format: 'text/html');
 
@@ -1387,7 +1407,53 @@ LanguageMap::from(['english' => 'x']);           // InvalidArgumentException: "e
 
 ---
 
-## 10. Serving it from Drupal
+## 10. Parsing and round-tripping IIIF 3.0 JSON
+
+Use `Pcw\Iiif\Presentation\Parser\PresentationParser` to parse full IIIF Presentation 3.0 JSON-LD documents into the typed PHP model hierarchy for inspection, modification, validation, and re-serialisation:
+
+```php
+use Pcw\Iiif\Presentation\Model\Range;
+use Pcw\Iiif\Presentation\Parser\PresentationParser;
+use Pcw\Iiif\Presentation\Serializer\SerializationOptions;
+use Pcw\Iiif\Presentation\Serializer\V3\Serializer;
+use Pcw\Iiif\Presentation\Validation\Validator;
+use Pcw\Iiif\Presentation\Value\{LanguageMap, MetadataEntry, NavDate, ViewingDirection};
+
+$parser = new PresentationParser();
+$serializer = new Serializer();
+
+// Parse any Presentation 3.0 resource (Manifest, Collection, Range, Canvas, AnnotationPage, Annotation)
+// Pass strict: true to also run Validator and throw InvalidResourceException on any error.
+$manifest = $parser->parseManifest($manifestJson, strict: true);
+
+// Inspect or modify the typed model
+$manifest->addMetadata(MetadataEntry::create(
+    LanguageMap::from(['en' => 'Imported']),
+    LanguageMap::none('2026-12-29'),
+));
+
+// Ranges support navigation properties, viewingDirection, start, supplementary, and cover canvases
+$firstCanvas = $manifest->getItems()[0];
+$chapter = Range::create($manifest->getId() . '/range/ch1', LanguageMap::from(['en' => 'Chapter 1']))
+    ->setNavDate(NavDate::fromDate(1912, 4, 15))
+    ->setViewingDirection(ViewingDirection::LeftToRight)
+    ->setStart($firstCanvas)
+    ->setSupplementary($manifest->getId() . '/annotations/ch1-notes')
+    ->addCanvas($firstCanvas);
+$manifest->addStructure($chapter);
+
+// Validate and re-serialise back to Presentation 3.0 JSON-LD
+$violations = (new Validator())->validate($manifest);
+$updatedJson = $serializer->serialize($manifest, new SerializationOptions(pretty: true, strict: true));
+```
+
+Type-specific helpers (`parseManifest()`, `parseCollection()`, `parseRange()`, `parseCanvas()`, `parseAnnotationPage()`, `parseAnnotation()`) verify the expected `type`, while `parse()` dispatches automatically. Unknown or extension JSON-LD properties on resources and services are preserved via `setExtra()`, so custom fields survive round-trips.
+
+> **Choosing between `PresentationParser` and `PresentationInput`:** use `PresentationParser` for full IIIF 3.0 documents (manifests, collections, canvases, annotations, services, `navPlace`, selectors) where extension properties and HTML should be preserved. Use `PresentationInput` (below) at untrusted editor/API boundaries where you want a strict property allowlist, plain-text HTML stripping, and non-throwing `InputResult` reporting.
+
+---
+
+## 11. Serving it from Drupal
 
 This is an example controller for a Drupal site using `ManifestMapper`.
 

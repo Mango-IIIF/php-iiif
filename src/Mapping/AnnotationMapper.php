@@ -8,6 +8,7 @@ use Pcw\Iiif\Presentation\Annotation\Agent;
 use Pcw\Iiif\Presentation\Annotation\Body\TextualBody;
 use Pcw\Iiif\Presentation\Annotation\Motivation;
 use Pcw\Iiif\Presentation\Annotation\Selector\FragmentSelector;
+use Pcw\Iiif\Presentation\Annotation\Selector\ImageApiSelector;
 use Pcw\Iiif\Presentation\Annotation\Selector\PointSelector;
 use Pcw\Iiif\Presentation\Annotation\Selector\Selector;
 use Pcw\Iiif\Presentation\Annotation\Selector\SvgSelector;
@@ -380,12 +381,13 @@ final class AnnotationMapper
     }
 
     /**
-     * @param string|null $type "fragment", "svg" or "point"; null to work it out from the value
+     * @param string|null $type "fragment", "svg", "point" or "image-api"; null to work it out from the value
      */
     private static function selector(?string $type, string $value): Selector
     {
         $type ??= match (true) {
             str_starts_with(ltrim($value), '<') => 'svg',
+            str_starts_with(ltrim($value), '{') => 'image-api',
             preg_match(self::POINT_PATTERN, $value) === 1 => 'point',
             default => 'fragment',
         };
@@ -394,8 +396,37 @@ final class AnnotationMapper
             'fragment' => FragmentSelector::fromValue($value),
             'svg' => SvgSelector::create($value),
             'point' => self::point($value),
-            default => throw new InvalidArgumentException(sprintf('Unknown selector type "%s"; use fragment, svg or point', $type)),
+            'image-api' => self::imageApi($value),
+            default => throw new InvalidArgumentException(sprintf('Unknown selector type "%s"; use fragment, svg, point or image-api', $type)),
         };
+    }
+
+    private static function imageApi(string $value): ImageApiSelector
+    {
+        try {
+            $decoded = json_decode($value, true, 8, JSON_THROW_ON_ERROR);
+        } catch (\JsonException $e) {
+            throw new InvalidArgumentException('An image-api selector must be a JSON object', previous: $e);
+        }
+        if (!is_array($decoded) || array_is_list($decoded)) {
+            throw new InvalidArgumentException('An image-api selector must be a JSON object');
+        }
+        $allowed = ['region', 'size', 'rotation', 'quality', 'format'];
+        $params = [];
+        foreach ($decoded as $key => $param) {
+            if (!in_array($key, $allowed, true) || !is_string($param) || $param === '') {
+                throw new InvalidArgumentException(sprintf('Invalid image-api selector parameter "%s"', (string) $key));
+            }
+            $params[$key] = $param;
+        }
+
+        return ImageApiSelector::create(
+            $params['region'] ?? null,
+            $params['size'] ?? null,
+            $params['rotation'] ?? null,
+            $params['quality'] ?? null,
+            $params['format'] ?? null,
+        );
     }
 
     private static function point(string $value): PointSelector

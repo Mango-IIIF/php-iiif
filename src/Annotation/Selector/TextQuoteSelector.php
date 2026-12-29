@@ -12,6 +12,8 @@ use Pcw\Iiif\Presentation\Exception\InvalidArgumentException;
  */
 final class TextQuoteSelector implements Selector
 {
+    use RefinableSelector;
+
     private function __construct(
         private readonly string $exact,
         private readonly ?string $prefix,
@@ -96,10 +98,10 @@ final class TextQuoteSelector implements Selector
 
     public function toArray(): array
     {
-        return array_filter(
+        return $this->appendRefinedBy(array_filter(
             ['type' => 'TextQuoteSelector', 'prefix' => $this->prefix, 'exact' => $this->exact, 'suffix' => $this->suffix],
             static fn (?string $v): bool => $v !== null,
-        );
+        ));
     }
 
     public function toFragment(): ?string

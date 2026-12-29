@@ -31,6 +31,8 @@ use Pcw\Iiif\Presentation\Value\LanguageMap;
 final class ManifestMapper
 {
     private readonly ResourceMapping $fields;
+    /** @var list<Violation> */
+    private array $issues = [];
 
     public function __construct(
         private readonly IdStrategy $ids,
@@ -69,7 +71,7 @@ final class ManifestMapper
     /** @return list<Violation> */
     public function issues(): array
     {
-        return $this->fields->issues();
+        return $this->issues;
     }
 
     /**
@@ -116,34 +118,39 @@ final class ManifestMapper
      */
     private function buildReference(array $entity, array $translations): ManifestReference
     {
-        $this->fields->resetIssues();
-        $uri = $this->externalManifestUri($entity) ?? $this->ids->manifest($this->itemId($entity));
-        $member = ManifestReference::create($uri);
-        $this->fields->describeReference($member, $entity, $translations);
-        if ($member->getThumbnails() !== []) {
-            return $member;
-        }
-        $cover = $this->fields->image($entity, $this->config->fields()['coverImage'] ?? null);
-        if ($cover !== null) {
-            return $member->addThumbnail($cover);
-        }
-        foreach ($this->canvasMedia($entity) as $result) {
-            if ($result->thumbnail !== null) {
-                $member->addThumbnail($result->thumbnail);
+        /** @var list<Violation> $issues */
+        $issues = [];
+        try {
+            $uri = $this->externalManifestUri($entity) ?? $this->ids->manifest($this->itemId($entity));
+            $member = ManifestReference::create($uri);
+            $this->fields->describeReference($member, $entity, $translations, $issues);
+            if ($member->getThumbnails() !== []) {
+                return $member;
             }
-
-            return $member;
-        }
-        foreach ($this->documentMedia($entity) as $document) {
-            if ($document['paint']) {
-                if ($document['media']->thumbnail !== null) {
-                    $member->addThumbnail($document['media']->thumbnail);
+            $cover = $this->fields->image($entity, $this->config->fields()['coverImage'] ?? null, $issues);
+            if ($cover !== null) {
+                return $member->addThumbnail($cover);
+            }
+            foreach ($this->canvasMedia($entity, $issues) as $result) {
+                if ($result->thumbnail !== null) {
+                    $member->addThumbnail($result->thumbnail);
                 }
-                break;
-            }
-        }
 
-        return $member;
+                return $member;
+            }
+            foreach ($this->documentMedia($entity, $issues) as $document) {
+                if ($document['paint']) {
+                    if ($document['media']->thumbnail !== null) {
+                        $member->addThumbnail($document['media']->thumbnail);
+                    }
+                    break;
+                }
+            }
+
+            return $member;
+        } finally {
+            $this->issues = $issues;
+        }
     }
 
     /**
@@ -152,80 +159,87 @@ final class ManifestMapper
      */
     private function build(array $entity, array $translations): Manifest
     {
-        $this->fields->resetIssues();
-        if (($external = $this->externalManifestUri($entity)) !== null) {
-            throw new ExternalManifestException($external);
-        }
-        $item = $this->itemId($entity);
-        $manifest = Manifest::create($this->ids->manifest($item));
-        $this->fields->describe($manifest, $entity, $translations, $this->rights?->resolve($entity));
-
-        $cover = $this->fields->image($entity, $this->config->fields()['coverImage'] ?? null);
-        /** @var array<string, list<Canvas>> $canvasesByField */
-        $canvasesByField = [];
-        foreach ($this->config->canvasFields() as $field) {
-            $canvasesByField[$field] ??= [];
-            foreach ($this->fields->resolveMedia($entity, $field) as $path => $result) {
-                $canvas = $this->canvas($manifest, $item, $path, $result);
-                $this->applyCover($canvas, $result, $cover instanceof Image ? $cover : null);
-                $canvasesByField[$field][] = $canvas;
+        /** @var list<Violation> $issues */
+        $issues = [];
+        try {
+            if (($external = $this->externalManifestUri($entity)) !== null) {
+                throw new ExternalManifestException($external);
             }
-        }
-        $this->transcripts($entity, $canvasesByField);
-        $onlyDocuments = $manifest->getItems() === [];
-        foreach ($this->documentMedia($entity) as $path => ['media' => $result, 'paint' => $paint]) {
-            foreach (self::contents($result) as $content) {
-                if (!$content instanceof ContentResource) {
-                    throw new MappingException($path . ' must resolve to downloadable content');
+            $item = $this->itemId($entity);
+            $manifest = Manifest::create($this->ids->manifest($item));
+            $this->fields->describe($manifest, $entity, $translations, $this->rights?->resolve($entity), $issues);
+
+            $cover = $this->fields->image($entity, $this->config->fields()['coverImage'] ?? null, $issues);
+            /** @var array<string, list<Canvas>> $canvasesByField */
+            $canvasesByField = [];
+            foreach ($this->config->canvasFields() as $field) {
+                $canvasesByField[$field] ??= [];
+                foreach ($this->fields->resolveMedia($entity, $field, $issues) as $path => $result) {
+                    $canvas = $this->canvas($manifest, $item, $path, $result);
+                    $this->applyCover($canvas, $result, $cover instanceof Image ? $cover : null);
+                    $canvasesByField[$field][] = $canvas;
                 }
-                $manifest->addRendering(
-                    $content->getId(),
-                    $content->getLabel() ?? $content->getId(),
-                    $content->getFormat() ?? 'application/octet-stream',
-                    $content->getType(),
-                    $content->getLanguages()[0] ?? null,
-                    $content->getProfile(),
-                );
             }
-            if ($onlyDocuments && $paint) {
-                $this->canvas($manifest, $item, $path, $result);
+            $this->transcripts($entity, $canvasesByField, $issues);
+            $onlyDocuments = $manifest->getItems() === [];
+            foreach ($this->documentMedia($entity, $issues) as $path => ['media' => $result, 'paint' => $paint]) {
+                foreach (self::contents($result) as $content) {
+                    if (!$content instanceof ContentResource) {
+                        throw new MappingException($path . ' must resolve to downloadable content');
+                    }
+                    $manifest->addRendering(
+                        $content->getId(),
+                        $content->getLabel() ?? $content->getId(),
+                        $content->getFormat() ?? 'application/octet-stream',
+                        $content->getType(),
+                        $content->getLanguages()[0] ?? null,
+                        $content->getProfile(),
+                    );
+                }
+                if ($onlyDocuments && $paint) {
+                    $this->canvas($manifest, $item, $path, $result);
+                }
             }
-        }
-        if ($manifest->getItems() === []) {
-            throw new MappingException(sprintf('Item "%s" has no mappable canvases', $item));
-        }
-        $thumbnail = $cover ?? ($manifest->getItems()[0]->getThumbnails()[0] ?? null);
-        if ($manifest->getThumbnails() === [] && $thumbnail !== null) {
-            $manifest->addThumbnail($thumbnail);
-        }
-        $this->search($manifest, $item);
-        $extra = $this->config->extraMapping();
-        if ($extra !== null) {
-            $extra($manifest, $entity);
-        }
+            if ($manifest->getItems() === []) {
+                throw new MappingException(sprintf('Item "%s" has no mappable canvases', $item));
+            }
+            $thumbnail = $cover ?? ($manifest->getItems()[0]->getThumbnails()[0] ?? null);
+            if ($manifest->getThumbnails() === [] && $thumbnail !== null) {
+                $manifest->addThumbnail($thumbnail);
+            }
+            $this->search($manifest, $item);
+            $extra = $this->config->extraMapping();
+            if ($extra !== null) {
+                $extra($manifest, $entity);
+            }
 
-        return $manifest;
+            return $manifest;
+        } finally {
+            $this->issues = $issues;
+        }
     }
 
     /**
      * @param Entity $entity
+     * @param list<Violation> $issues
      * @return iterable<string, MediaResult>
      */
-    private function canvasMedia(array $entity): iterable
+    private function canvasMedia(array $entity, array &$issues): iterable
     {
         foreach ($this->config->canvasFields() as $field) {
-            yield from $this->fields->resolveMedia($entity, $field);
+            yield from $this->fields->resolveMedia($entity, $field, $issues);
         }
     }
 
     /**
      * @param Entity $entity
+     * @param list<Violation> $issues
      * @return iterable<string, array{media: MediaResult, paint: bool}>
      */
-    private function documentMedia(array $entity): iterable
+    private function documentMedia(array $entity, array &$issues): iterable
     {
         foreach ($this->config->documentFields() as $mapping) {
-            foreach ($this->fields->resolveMedia($entity, $mapping['field']) as $path => $media) {
+            foreach ($this->fields->resolveMedia($entity, $mapping['field'], $issues) as $path => $media) {
                 yield $path => ['media' => $media, 'paint' => $mapping['paintWhenAlone']];
             }
         }
@@ -234,15 +248,16 @@ final class ManifestMapper
     /**
      * @param Entity $entity
      * @param array<string, list<Canvas>> $canvasesByField
+     * @param list<Violation> $issues
      */
-    private function transcripts(array $entity, array $canvasesByField): void
+    private function transcripts(array $entity, array $canvasesByField, array &$issues): void
     {
         foreach ($this->config->transcriptMappings() as $mapping) {
             if (!array_key_exists($mapping['for'], $canvasesByField)) {
                 throw new MappingException(sprintf('transcripts("%s", for: "%s") needs canvases("%2$s")', $mapping['field'], $mapping['for']));
             }
             $files = [];
-            foreach ($this->fields->resolveReferences($entity, $mapping['field']) as $path => ['reference' => $reference, 'media' => $result]) {
+            foreach ($this->fields->resolveReferences($entity, $mapping['field'], $issues) as $path => ['reference' => $reference, 'media' => $result]) {
                 $language = $reference[$mapping['languageKey']] ?? null;
                 foreach (self::contents($result) as $content) {
                     if (!$content instanceof Text) {
@@ -267,11 +282,11 @@ final class ManifestMapper
                 }
             }
             if ($canvas === null) {
-                $this->fields->addIssue(Violation::warning(
+                $issues[] = Violation::warning(
                     $mapping['field'],
                     sprintf('%s: no audio or video canvas from "%s" to add the transcripts to (skipped)', $mapping['field'], $mapping['for']),
                     'mapping-transcript',
-                ));
+                );
                 continue;
             }
 

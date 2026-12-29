@@ -12,6 +12,8 @@ use Pcw\Iiif\Presentation\Exception\InvalidArgumentException;
  */
 final class PointSelector implements Selector
 {
+    use RefinableSelector;
+
     private function __construct(private readonly ?int $x, private readonly ?int $y, private readonly ?float $t)
     {
     }
@@ -61,10 +63,10 @@ final class PointSelector implements Selector
 
     public function toArray(): array
     {
-        return array_filter(
+        return $this->appendRefinedBy(array_filter(
             ['type' => 'PointSelector', 'x' => $this->x, 'y' => $this->y, 't' => $this->t],
             static fn (string|int|float|null $v): bool => $v !== null,
-        );
+        ));
     }
 
     public function toFragment(): ?string

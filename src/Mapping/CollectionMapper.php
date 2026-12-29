@@ -19,6 +19,8 @@ use Pcw\Iiif\Presentation\Validation\Violation;
 final class CollectionMapper
 {
     private readonly ResourceMapping $fields;
+    /** @var list<Violation> */
+    private array $issues = [];
 
     public function __construct(
         private readonly PublishingIdStrategy $ids,
@@ -73,7 +75,7 @@ final class CollectionMapper
      */
     public function issues(): array
     {
-        return $this->fields->issues();
+        return $this->issues;
     }
 
     /**
@@ -87,30 +89,35 @@ final class CollectionMapper
      */
     private function build(array $collection, array $translations, iterable $members, callable $idOf, callable $mapMember): Collection
     {
-        $this->fields->resetIssues();
-        $result = Collection::create($this->ids->collection($this->fields->itemId($collection)));
-        $this->fields->describe($result, $collection, $translations);
-        $memberField = $this->config->fields()['members'] ?? null;
+        /** @var list<Violation> $issues */
+        $issues = [];
+        try {
+            $result = Collection::create($this->ids->collection($this->fields->itemId($collection)));
+            $this->fields->describe($result, $collection, $translations, issues: $issues);
+            $memberField = $this->config->fields()['members'] ?? null;
 
-        if ($memberField === null) {
+            if ($memberField === null) {
+                foreach ($members as $member) {
+                    $result->addItem($mapMember($member));
+                }
+
+                return $result;
+            }
+
+            $byId = [];
             foreach ($members as $member) {
-                $result->addItem($mapMember($member));
+                $byId[$idOf($member)] = $member;
+            }
+            foreach (FieldReader::values($collection, $memberField, 'target_id', 'value') as $id) {
+                $member = $byId[(string) $id] ?? null;
+                if ($member !== null) {
+                    $result->addItem($mapMember($member));
+                }
             }
 
             return $result;
+        } finally {
+            $this->issues = $issues;
         }
-
-        $byId = [];
-        foreach ($members as $member) {
-            $byId[$idOf($member)] = $member;
-        }
-        foreach (FieldReader::values($collection, $memberField, 'target_id', 'value') as $id) {
-            $member = $byId[(string) $id] ?? null;
-            if ($member !== null) {
-                $result->addItem($mapMember($member));
-            }
-        }
-
-        return $result;
     }
 }

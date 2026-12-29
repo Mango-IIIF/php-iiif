@@ -13,6 +13,8 @@ use Pcw\Iiif\Presentation\Exception\InvalidArgumentException;
  */
 final class ImageApiSelector implements Selector
 {
+    use RefinableSelector;
+
     private function __construct(
         private readonly ?string $region,
         private readonly ?string $size,
@@ -66,14 +68,14 @@ final class ImageApiSelector implements Selector
 
     public function toArray(): array
     {
-        return array_filter([
+        return $this->appendRefinedBy(array_filter([
             'type' => 'ImageApiSelector',
             'region' => $this->region,
             'size' => $this->size,
             'rotation' => $this->rotation,
             'quality' => $this->quality,
             'format' => $this->format,
-        ], static fn (?string $v): bool => $v !== null);
+        ], static fn (?string $v): bool => $v !== null));
     }
 
     public function toFragment(): ?string

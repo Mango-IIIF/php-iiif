@@ -12,6 +12,8 @@ use Pcw\Iiif\Presentation\Model\Content\Measure;
  */
 final class FragmentSelector implements Selector
 {
+    use RefinableSelector;
+
     public const MEDIA_FRAGMENTS = 'http://www.w3.org/TR/media-frags/';
 
     private function __construct(private readonly string $value, private readonly ?string $conformsTo)
@@ -146,14 +148,14 @@ final class FragmentSelector implements Selector
 
     public function toArray(): array
     {
-        return array_filter(
+        return $this->appendRefinedBy(array_filter(
             ['type' => 'FragmentSelector', 'conformsTo' => $this->conformsTo, 'value' => $this->value],
             static fn (?string $v): bool => $v !== null,
-        );
+        ));
     }
 
-    public function toFragment(): string
+    public function toFragment(): ?string
     {
-        return $this->value;
+        return $this->refinedBy === null ? $this->value : null;
     }
 }

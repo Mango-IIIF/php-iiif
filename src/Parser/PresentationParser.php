@@ -8,11 +8,14 @@ use Pcw\Iiif\Presentation\Annotation\Agent as CreatorAgent;
 use Pcw\Iiif\Presentation\Annotation\Body\Body;
 use Pcw\Iiif\Presentation\Annotation\Body\TextualBody;
 use Pcw\Iiif\Presentation\Annotation\Motivation;
+use Pcw\Iiif\Presentation\Annotation\Selector\CssSelector;
 use Pcw\Iiif\Presentation\Annotation\Selector\FragmentSelector;
 use Pcw\Iiif\Presentation\Annotation\Selector\ImageApiSelector;
 use Pcw\Iiif\Presentation\Annotation\Selector\PointSelector;
+use Pcw\Iiif\Presentation\Annotation\Selector\RangeSelector;
 use Pcw\Iiif\Presentation\Annotation\Selector\Selector;
 use Pcw\Iiif\Presentation\Annotation\Selector\SvgSelector;
+use Pcw\Iiif\Presentation\Annotation\Selector\TextPositionSelector;
 use Pcw\Iiif\Presentation\Annotation\Selector\TextQuoteSelector;
 use Pcw\Iiif\Presentation\Annotation\Software;
 use Pcw\Iiif\Presentation\Annotation\Target\SpecificResource;
@@ -578,6 +581,20 @@ final class PresentationParser
         if (isset($data['generator'])) {
             $annotation->setGenerator($this->parseSoftware($data['generator'], self::join($path, 'generator')));
         }
+        if (isset($data['canonical'])) {
+            $annotation->setCanonical($this->requireString($data, 'canonical', $path));
+        }
+        if (isset($data['via'])) {
+            foreach (self::asList($data['via']) as $i => $via) {
+                if (!is_string($via)) {
+                    $this->fail(self::join($path, "via[$i]"), 'Expected a URI string');
+                }
+                $annotation->addVia($via);
+            }
+        }
+        if (array_key_exists('bodyValue', $data) && $data['bodyValue'] !== null) {
+            $annotation->setBodyValue($this->requireString($data, 'bodyValue', $path));
+        }
         if (isset($data['stylesheet'])) {
             $sheet = $data['stylesheet'];
             if (is_string($sheet)) {
@@ -605,7 +622,7 @@ final class PresentationParser
             ...self::COMMON_KEYS,
             'motivation', 'schema:creativeWorkStatus', 'http://schema.org/creativeWorkStatus',
             'https://schema.org/creativeWorkStatus', 'timeMode', 'created', 'modified',
-            'creator', 'generator', 'stylesheet', 'body', 'target',
+            'creator', 'generator', 'canonical', 'via', 'stylesheet', 'body', 'bodyValue', 'target',
         ]);
 
         return $annotation;
@@ -742,7 +759,7 @@ final class PresentationParser
     {
         $type = $data['type'] ?? null;
         try {
-            return match ($type) {
+            $selector = match ($type) {
                 'FragmentSelector' => FragmentSelector::fromValue(
                     $this->requireString($data, 'value', $path),
                     array_key_exists('conformsTo', $data) ? $this->optionalString($data, 'conformsTo', $path) : FragmentSelector::MEDIA_FRAGMENTS,
@@ -765,11 +782,33 @@ final class PresentationParser
                     $this->optionalString($data, 'prefix', $path),
                     $this->optionalString($data, 'suffix', $path),
                 ),
+                'TextPositionSelector' => TextPositionSelector::create(
+                    $this->optionalInt($data, 'start', $path) ?? $this->fail(self::join($path, 'start'), 'TextPositionSelector requires integer "start"'),
+                    $this->optionalInt($data, 'end', $path) ?? $this->fail(self::join($path, 'end'), 'TextPositionSelector requires integer "end"'),
+                ),
+                'CssSelector' => CssSelector::create($this->requireString($data, 'value', $path)),
+                'RangeSelector' => RangeSelector::create(
+                    $this->selector(
+                        $this->requireObject($data['startSelector'] ?? null, self::join($path, 'startSelector')),
+                        self::join($path, 'startSelector'),
+                    ),
+                    $this->selector(
+                        $this->requireObject($data['endSelector'] ?? null, self::join($path, 'endSelector')),
+                        self::join($path, 'endSelector'),
+                    ),
+                ),
                 default => $this->fail(self::join($path, 'type'), sprintf('Unsupported selector type "%s"', is_string($type) ? $type : 'untyped')),
             };
         } catch (InvalidArgumentException $e) {
             $this->fail($path, $e->getMessage());
         }
+
+        if (isset($data['refinedBy'])) {
+            $refinedPath = self::join($path, 'refinedBy');
+            $selector = $selector->withRefinedBy($this->selector($this->requireObject($data['refinedBy'], $refinedPath), $refinedPath));
+        }
+
+        return $selector;
     }
 
     /**
