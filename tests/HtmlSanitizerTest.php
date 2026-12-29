@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Pcw\Iiif\Presentation\Tests;
 
-use Pcw\Iiif\Presentation\Mapping\HtmlSanitizer;
+use Pcw\Iiif\Presentation\Value\HtmlSanitizer;
 use PHPUnit\Framework\TestCase;
 
 final class HtmlSanitizerTest extends TestCase

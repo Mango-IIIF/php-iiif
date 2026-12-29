@@ -18,9 +18,8 @@ All classes live under `Pcw\Iiif\Presentation\`.
 10. [Parsing (`Parser\PresentationParser`)](#10-parsing-parserpresentationparser)
 11. [Validation](#11-validation)
 12. [Content Search](#12-content-search)
-13. [Mapping (Drupal entity arrays)](#13-mapping-drupal-entity-arrays)
-14. [Exceptions](#14-exceptions)
-15. [Untrusted Presentation input](#untrusted-presentation-input)
+13. [Exceptions](#13-exceptions)
+14. [Untrusted Presentation input](#untrusted-presentation-input)
 
 ---
 
@@ -412,6 +411,7 @@ All of these live in `Value\…`. Invalid input throws `InvalidArgumentException
 | `NavDate` | `fromDate(int $y, int $m = 1, int $d = 1)`, `fromDateTime(DateTimeInterface $dt)`, `fromString(string $xsdDateTime)`, `__toString()` (always `…Z`) |
 | `NavPlace` | A GeoJSON FeatureCollection. `create(?string $id = null)`, `point(float $lat, float $lon, ?LanguageMap $label = null)`, `polygon(list<array{float, float}> $lonLat, ?LanguageMap $label = null)`, `addFeature(Feature $f)`, `setId(?string)`, `getFeatures()`, `toArray()`. Using one adds the navPlace context. Cookbook recipes 0154, 0240 and 0318. |
 | `Feature` | A GeoJSON Feature. `point(float $lat, float $lon, ?LanguageMap $label = null)`, `polygon(list<array{float, float}> $lonLat, …)`, `geometry(string $type, array $coordinates, …)` for other geometry types, `setId(?string)`, `setLabel(?LanguageMap)`, `toArray()`. Coordinates are written in GeoJSON order, `[longitude, latitude]`. Also an annotation body that geolocates part of a Canvas (cookbook recipe 0139), which adds the GeoJSON context. |
+| `HtmlSanitizer` | Rebuilds descriptive HTML using the IIIF Presentation 3.0 allowlist (`a`, `b`, `br`, `i`, `img`, `p`, `small`, `span`, `sub`, `sup`). `sanitize(string $html): string`, `toPlainText(string $html): string`, `isHtml(string $value): bool`, `hasMarkup(string $value): bool`, `sanitizeIfMarkup(string $value): string`. |
 
 ---
 
@@ -556,7 +556,7 @@ Read-only properties: `Severity $severity`, `string $path` (e.g. `items[0].items
 
 ## 12. Content Search
 
-### 11.1 `Search\SearchResponse` — done
+### 12.1 `Search\SearchResponse`
 
 A IIIF Content Search 2.0 response, serialised with `Serializer` (with the Search 2 context, `SearchResponse::CONTEXT`) and checked with `Validator`, which validates each result. `items` is always written, so no results is `items: []`.
 
@@ -571,95 +571,16 @@ A IIIF Content Search 2.0 response, serialised with `Serializer` (with the Searc
 
 ---
 
-## 13. Mapping (Drupal entity arrays)
-
-The input is a **Drupal-normalised entity array** (`$entity->toArray()` or decoded REST JSON). Use `MappingConfig` for your field names and supply resolvers for site-specific lookups.
-
-**Field specs.** Wherever a config method takes a `$field`, it accepts a `FieldSpec`:
-- `string`: one field; the value goes to the default language (or `none`)
-- `array<lang, string>`: one field per language
-- `callable(array $entity): mixed`: anything custom; return `null` to skip
-
-### 12.1 Helpers (`Mapping\…`)
-
-| Class | Methods |
-|---|---|
-| `FieldReader` — done | A field spec is a field name, `"field.property"` (one property of a field's items: a reference such as `"field_canvas_key.target_id"`, or one part of a compound field such as `"field_resource.title_cy"`; the parser writes it the same way), or a `Closure(array $entity)`. `static property($spec): ?array{field, property}` splits the dotted form. `static values(array $entity, $spec, string ...$properties): list<scalar>` (non-empty values; properties default to `value`, `target_id`, `uri`), `static aligned(…): list<?scalar>` (empty values kept as null, to line up with another field), `static string(…): ?string` (the first value), `static links(array $entity, $spec): list<array{uri, title}>`, `static references(array $entity, $spec): array<int, array>` (normalized reference items, keyed by original position), `static name($spec): string`. |
-| `LanguageFields` | `static read(array $entity, string\|array\|Closure $spec, ?string $defaultLanguage = null, ?callable $transform = null): LanguageMap` (resolves a text field spec to a language map), `static fromTranslations(array<lang, array> $translations, string $field, ?callable $transform = null): LanguageMap` |
-| `HtmlSanitizer` | `sanitize(string $html): string` (keeps IIIF-allowed tags and safe link/image attributes), `toPlainText(string $html): string`, `isHtml(string $value): bool` |
-| `GeoPoint` | `static fromField(array $entity, string $field, ?LanguageMap $label = null): ?NavPlace` (reads a Drupal geofield: `lat`/`lon`, or WKT `POINT (lon lat)`) |
-| `IsoDate` | `static toNavDate(?string $value): ?NavDate` (ISO 8601 date or date-time; `null` if incomplete). The default parser for `navDate()`. |
-| `IdStrategy` | `manifest(int\|string $item)`, `canvas(int\|string $item, int\|string $key)`, `annotation(int\|string $item, int\|string $key)`, `annotationPage(int\|string $item, string $name)`. Reverse lookup uses `parseManifest(string $uri): ?string`, `parseCanvas(string $uri): ?array{item, key}`, and `parseAnnotation(string $uri): ?array{item, key}`. |
-| `PublishingIdStrategy extends IdStrategy` | Adds `collection(int\|string $item)`, `search(int\|string $item)` and `autocomplete(int\|string $item)`. |
-| `TemplateIdStrategy implements PublishingIdStrategy` | `__construct(string $base, array<string, string> $templates = [])`. Templates use `{base}`, `{item}`, `{key}`, and `{name}`. See the [default templates](USAGE.md#21-ids-and-uris) in the usage guide. |
-
-### 12.2 Resolver interfaces (`Mapping\Resolver\…`): implemented by you
-
-| Interface | Methods |
-|---|---|
-| `MediaResolver` | `resolve(string $field, array $reference): ?MediaResult` (`null` skips the reference) |
-| `MediaResult` (value) | `static create(int\|string $key, ContentResource\|Choice $content, Image\|UnsizedImage\|null $thumbnail = null, ?int $width = null, ?int $height = null)`. Use a stable canvas key, e.g. a file ID. Optional dimensions can size a Canvas for content like a PDF. A sized thumbnail can also serve as a video poster. |
-| `TermResolver` | `label(array $reference): ?LanguageMap` |
-| `RightsResolver` | `resolve(array $entity): RightsResult` |
-| `MapRightsResolver` (provided) | `static fromField(string $field, array<string, RightsResult> $map, ?RightsResult $default = null): MapRightsResolver`: looks up a code field in a table you supply. `with(string $code, RightsResult $r): static` |
-| `RightsResult` (value) | `static uri(Rights $r)`, `static statement(LanguageMap $s)`, `static both(Rights $r, LanguageMap $s)`, `static none()`, `getRights(): ?Rights`, `getStatement(): ?LanguageMap` |
-
-### 12.3 `Mapping\MappingConfig`
-
-Starts empty. Every method returns `static`. Labels (`$label`) are `array<lang, string>` or a `LanguageMap`.
-
-| Method | Maps to |
-|---|---|
-| `static create()` / `static fromArray(array $config)` | `fromArray` takes the same settings as a plain array (e.g. from Drupal config or YAML); callables are PHP-only |
-| `defaultLanguage(?string $lang)` | language used for single-field specs (default: `none`) |
-| `missingLanguage(MissingLanguage $policy)` | `Omit` (default) or `FallbackToNone`. When a configured translation is empty, the latter uses the default or first available text as a language-neutral fallback. |
-| `label($field)` / `summary($field, bool $html = false)` | `label`, `summary` |
-| `metadata($field, $label, bool $html = false, bool $translatable = true)` | a `metadata` entry. With `translatable: false`, the value is read once from the primary entity and written as `none`, not repeated under every translation's language (a callback's `LanguageMap` and a `[lang => field]` spec are kept as they are) |
-| `termMetadata($field, $label)` | a `metadata` entry from taxonomy references (via `TermResolver`) |
-| `requiredStatement($label, $value, bool $translatable = true)` | `requiredStatement`; a `RightsResolver` statement is added to the value. Values with markup are sanitised as HTML, and plain text stays plain; when an HTML licence is added to a plain credit, the joined value is written as HTML. `translatable` as for `metadata()` |
-| `transcripts(string $field, string $for, string $languageKey = 'langcode', bool $downloads = false)` | WebVTT transcripts: each reference in `$field` resolves (via `MediaResolver`) to a `Text` or a `Choice` of them, added with `Canvas::addTranscript()` to the first audio or video Canvas from the `canvases($for)` field. A file with no language gets the reference's `$languageKey` value. `downloads: true` also adds each file to the Canvas's `rendering`. With no audio or video Canvas, the transcripts are skipped with a `mapping-transcript` warning in `issues()` |
-| `navDate($field)` | `navDate`; a string field is parsed with `IsoDate`, use a callable for other formats |
-| `navPlace($field)` | `navPlace`, via `GeoPoint` |
-| `homepage(callable $fn)` | `homepage`; `$fn(array $e)` returns a list of URL strings or `['id', 'label'?, 'language'?, 'format'?]` arrays |
-| `seeAlso(callable $fn)` / `rendering(callable $fn)` | `seeAlso` / `rendering`; lists of `['id', 'format'?, 'type'?, 'label'?, 'language'?, 'profile'?]` arrays. Entries with an empty `id` are skipped. |
-| `members(string $field)` | Collections: the reference field that lists members; the member arrays passed to `CollectionMapper::map()` are ordered to match it |
-| `thumbnail($field)` | manifest `thumbnail` (via `MediaResolver`) |
-| `canvases(string $field)` | one Canvas per media reference, in call order |
-| `documents(string $field, bool $paintWhenAlone = false)` | `rendering`, plus a Canvas when the entity has no other media |
-| `coverImage(?string $field)` | audio → `accompanyingCanvas`, video → `placeholderCanvas` (falling back to the `MediaResult` thumbnail), plus manifest `thumbnail` |
-| `coverImageAsPlaceholder(bool $also = false)` | audio: also use the cover as `placeholderCanvas` |
-| `externalManifest(?string $field)` | field holding an external manifest URI; such entities aren't mapped |
-| `search(bool $enabled = true, ?string $url = null, bool $autocomplete = true, ?string $autocompleteUrl = null)` | `SearchService2` (+ `AutoCompleteService2`). Off by default; URLs may contain `{item}`; defaults come from `IdStrategy` |
-| `itemId($field = 'nid')` | the `{item}` value used in IDs |
-| `incompleteMedia(IncompleteMedia $policy)` | what to do when a `MediaResolver` throws `IncompleteResourceException`: `Throw` (default), or `Skip` (leave that media out and record an issue) |
-| `extra(callable $fn)` | `$fn(Manifest $m, array $entity): void`, run last, for anything else |
-
-### 12.4 Mappers (`Mapping\…`)
-
-| Class | Methods |
-|---|---|
-| `ManifestMapper` | `__construct(IdStrategy $ids, MappingConfig $config, MediaResolver $media, ?TermResolver $terms = null, ?RightsResolver $rights = null)`, `map(array $entity): Manifest`, `mapTranslations(array<lang, array> $translations): Manifest`, `mapReference(array $entity): ManifestReference`, `mapReferenceTranslations(array<lang, array> $translations): ManifestReference`, `hasExternalManifest(array $entity): bool`, `externalManifestUri(array $entity): ?string`, `issues(): list<Violation>` (warnings from the last `map()`, e.g. skipped incomplete media) |
-| `CollectionMapper` | `__construct(PublishingIdStrategy $ids, MappingConfig $config, ManifestMapper $members, ?MediaResolver $media = null, ?TermResolver $terms = null)` (`$media`/`$terms` for the collection's own thumbnail and term metadata), `map(array $collection, iterable $members): Collection`, `mapTranslations(array<lang, array> $collectionTranslations, iterable<array<lang, array>> $memberTranslations): Collection`, `mapMember(array $entity): ManifestReference`, `mapMemberTranslations(array<lang, array> $translations): ManifestReference`, `issues(): list<Violation>` for the collection's own fields. |
-| `AnnotationMappingConfig` — done | `create()`, `item($field)`, `key($field = 'nid')`, `motivation($field)`, `defaultMotivation(?Motivation $m)`, `targetCanvas($field)`, `targetUri($field)`, `targetManifest($field)` (whole external manifest or a canvas's `partOf`), `selector($value, $type = null)` (point values are `x,y`, `x,y,t` or `,,t`), `label($fields)`, `body($fields, string $format = 'text/plain')` (format may also be a field), `textChoice(bool $choice = true)` (text in several languages as one `Choice`, as in cookbook recipe 0346), `generator($fields)`, `annotationGenerator($field)`, `classification($field)`, `bodyPurpose($field)`, `resources($field, bool $title = true)` (a link field, whose title is the resource's language-neutral `label.none`; with `title: false`, a plain URI field, and a language-neutral name is saved in every `resourceLabel()` language), `resourceGenerator($field)`, `resourceManifest($field)`, `resourceFormat($field)`, `resourceLabel([lang => field])` (aligned with `resources()`), `creator($field, $name = null)` (creator URI and optional display name field or closure), `created($field)`, `modified($field)`, `status($field, array<array-key, string> $map)` (moderation state written as `schema:creativeWorkStatus`; values missing from `$map` are left out), `rule(Motivation\|string $m, string $label, string $body, string $resources)` (which fields a motivation uses: `UNUSED`, `OPTIONAL_ONE`, `OPTIONAL_MANY`, `REQUIRED_ONE`, `REQUIRED_MANY`; defaults in `DEFAULT_RULES`). `$fields` is `[lang => field]` or one field for text with no language. Planned: `fromArray()`. |
-| `AnnotationMapper` — done | `__construct(IdStrategy $ids, AnnotationMappingConfig $config)`, `map(array $entity): Annotation`, `mapPages(iterable $entities, string $groupBy = self::GROUP_BY_CANVAS): array<array-key, AnnotationPage>`, `check(array $entity): list<Violation>` (errors for missing or extra values, warnings for fields the motivation doesn't use); constants `GROUP_BY_CANVAS`, `GROUP_BY_MOTIVATION` and `GROUP_BY_ITEM` (one page per item, named `annotations`) |
-| `AnnotationParser` — done | `__construct(IdStrategy $ids, AnnotationMappingConfig $config)`, `parse(array\|string $annotation, int\|string\|null $item = null, Manifest\|array\|null $manifest = null): array<field, list<array>>` converts annotation JSON to fields. Supply a Manifest or list of canvas IDs to reject targets on unknown canvases. Throws `InvalidResourceException` for unsupported or unmapped input. Accepts and discards site-managed properties (`id`, `creator`, `created`, `modified`, `schema:creativeWorkStatus`). A format field is always filled, with `AnnotationMappingConfig::DEFAULT_FORMAT` when there is no text. |
-| `ExternalAnnotationPageMapper` | `__construct(IdStrategy $ids, AnnotationMapper $annotations)`, `map(array $item, iterable $annotations, string $name = 'external'): AnnotationPage` |
-
----
-
-## 14. Exceptions
+## 13. Exceptions
 
 Every library exception implements `Exception\IiifException`.
 
 | Exception | Thrown when |
 |---|---|
-| `\InvalidArgumentException` | A value can never be valid (a bad URI, language code, rights URI, dimension or SVG). |
-| `Exception\InvalidResourceException` | Strict serialisation finds errors. `violations(): list<Violation>` lists them. |
+| `Exception\InvalidArgumentException` | A value can never be valid (a bad URI, language code, rights URI, dimension or SVG). Extends `\InvalidArgumentException`. |
+| `Exception\InvalidResourceException` | Strict serialisation or `PresentationParser` finds errors. `violations(): list<Violation>` lists them. |
 | `Exception\IncompleteResourceException` | `Image`/`Sound`/`Video::fromNullable()` is given `null` for a required property. `missing()` lists them. |
 | `\ArgumentCountError` / `\TypeError` | (PHP) A required constructor argument is missing or `null`. Static analysis flags this before runtime. |
-| `Exception\InvalidRawResourceException` | `RawResource` is given invalid JSON or JSON with no `type`. |
-| `Exception\ExternalManifestException` | `ManifestMapper::map()` is called on an entity whose `externalManifest()` field is set. |
-| `Exception\MappingException` | A required source field is missing or malformed in the input array (the message names the field). |
 | `\OutOfRangeException` | `AnnotationCollection::page()` is asked for a page that doesn't exist. |
 
 ## Untrusted Presentation input

@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Pcw\Iiif\Presentation\Mapping;
+namespace Pcw\Iiif\Presentation\Value;
 
 /**
  * Rebuilds descriptive HTML using the IIIF Presentation 3 allowlist.

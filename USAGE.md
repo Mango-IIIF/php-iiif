@@ -1,10 +1,10 @@
 # Using pcw/iiif-presentation
 
-> **Status.** The library builds manifests, collections and annotations directly or from normalized entity arrays. Planned features are marked in the relevant sections, including raw JSON annotations (7.5) and the Drupal controller example (10).
+> **Status.** The library builds, parses, validates, and serialises IIIF Presentation API 3.0 manifests, collections, annotations, and Content Search 2.0 responses with zero framework or CMS coupling. For framework/CMS integration patterns (Laravel, Symfony, Drupal), see [INTEGRATION.md](INTEGRATION.md).
 
-`pcw/iiif-presentation` builds valid IIIF Presentation API 3.0 JSON (with annotations and Content Search responses) in PHP. It has no framework dependency: you give it plain PHP values, or Drupal-normalised entity arrays (`$entity->toArray()`), and it gives you JSON.
+`pcw/iiif-presentation` builds and parses valid IIIF Presentation API 3.0 JSON (with annotations and Content Search responses) in PHP. It has no framework dependency: you build typed PHP models directly from your own data (or parse existing IIIF JSON) and serialise them to spec-compliant JSON-LD.
 
-The examples here use a made-up collection at `https://example.org`. For a complete real-world setup, see the **People's Collection Wales** guides in the [wiki](wiki/Home.md).
+The examples here use a made-up collection at `https://example.org`.
 
 ## Contents
 
@@ -12,14 +12,13 @@ The examples here use a made-up collection at `https://example.org`. For a compl
 2. [Core ideas](#2-core-ideas)
 3. [Language maps](#3-language-maps)
 4. [Building manifests by hand](#4-building-manifests-by-hand)
-5. [Mapping Drupal entities](#5-mapping-drupal-entities)
+5. [Integrating with your CMS or framework](#5-integrating-with-your-cms-or-framework)
 6. [Collections](#6-collections)
 7. [Annotations](#7-annotations)
 8. [Formatting annotation search results](#8-formatting-annotation-search-results)
 9. [Validation and errors](#9-validation-and-errors)
 10. [Parsing and round-tripping IIIF 3.0 JSON](#10-parsing-and-round-tripping-iiif-30-json)
-11. [Serving it from Drupal](#11-serving-it-from-drupal)
-12. [Accepting untrusted collection and structures JSON](#accepting-untrusted-collection-and-structures-json)
+11. [Accepting untrusted collection and structures JSON](#accepting-untrusted-collection-and-structures-json)
 
 ---
 
@@ -40,9 +39,9 @@ Requires PHP 8.5+ and the `json`, `dom` and `mbstring` extensions. There are no 
 | **Model** (`Model\…`) | Mutable objects such as `Manifest`, `Canvas`, `Collection`, `Annotation` and `AnnotationPage`. You build a tree of them. |
 | **Values** (`Value\…`) | Small validated objects such as `LanguageMap`, `MetadataEntry`, `RequiredStatement`, `Rights`, `NavDate` and `NavPlace`. |
 | **Serializer** (`Serializer\V3\Serializer`) | Turns any resource into JSON. Whatever you pass in becomes the top-level resource and gets `@context`. |
-| **Mappers** (`Mapping\…`) | Turn entity arrays into model objects, driven by a `MappingConfig` that you write. |
-| **Resolvers** (`Mapping\Resolver\…`) | Interfaces you implement for anything that needs a lookup (media, taxonomy terms, licences). The library never does I/O itself. |
-| **IDs** (`Mapping\TemplateIdStrategy`) | Builds stable URIs from your own IDs. See [2.1](#21-ids-and-uris). |
+| **Parser** (`Parser\PresentationParser`) | Deserialises full IIIF Presentation 3.0 JSON-LD into the typed model hierarchy. |
+| **Untrusted input** (`Input\PresentationInput`) | Strictly validates untrusted `Collection`, `Range`, and `structures` JSON with plain-text sanitisation. |
+| **Search** (`Search\SearchResponse`) | Formats IIIF Content Search 2.0 responses with `TextQuoteSelector` match hits and paging. |
 
 The basic flow is always: **build or map → (validate) → serialise**.
 
@@ -72,29 +71,7 @@ IIIF doesn't require any particular URI pattern. IDs must be unique, permanent H
 | Range | `{base}/manifest/{item}/range/{name}` | No |
 | Collection | `{base}/collection/{item}` | **Yes** |
 
-`TemplateIdStrategy` builds these IDs from a base URL and your own identifiers (e.g. node and file IDs). It can also read them back: `parseManifest()`, `parseCanvas()` and `parseAnnotation()` return the item and key of a URI it built. `parseAnnotation()` finds the entity when an annotation you published comes back to be updated or deleted. The examples below write IDs as strings (e.g. `"$manifestId/canvas/101"`), which works just as well.
-
-The ID strategy includes collection, search and autocomplete templates. Use strings or the model builders for AnnotationCollection and Range IDs.
-
-```php
-use Pcw\Iiif\Presentation\Mapping\TemplateIdStrategy;
-
-$ids = new TemplateIdStrategy('https://example.org/iiif');
-
-$ids->manifest(42);                   // https://example.org/iiif/manifest/42
-$ids->canvas(42, 101);                // https://example.org/iiif/manifest/42/canvas/101
-$ids->annotation(42, 7);              // https://example.org/iiif/manifest/42/annotation/7
-$ids->annotationPage(42, 'comments'); // https://example.org/iiif/manifest/42/page/comments
-$ids->collection(5);                  // https://example.org/iiif/collection/5
-$ids->search(42);                     // https://example.org/iiif/manifest/42/search
-$ids->autocomplete(42);               // https://example.org/iiif/manifest/42/autocomplete
-
-// Any template can be overridden:
-$ids = new TemplateIdStrategy('https://example.org/iiif', [
-    'manifest' => '{base}/objects/{item}/manifest.json',
-    'canvas'   => '{base}/objects/{item}/canvas/{key}',
-]);
-```
+Build these URIs using your framework's router or a small helper class in your application (see [INTEGRATION.md](INTEGRATION.md)). The examples below write IDs directly as strings (e.g. `"$manifestId/canvas/101"`).
 
 Rules worth following:
 - **Use stable keys, never positions.** Annotations point at canvas IDs, so `…/canvas/3` (the third image) breaks as soon as images are reordered. Use a file or media ID instead.
@@ -131,7 +108,7 @@ HTML is allowed in `summary`, in metadata values and in `requiredStatement`, but
 Use `HtmlSanitizer` to clean descriptive HTML. The entity mappers use it for fields configured with `html: true`.
 
 ```php
-use Pcw\Iiif\Presentation\Mapping\HtmlSanitizer;
+use Pcw\Iiif\Presentation\Value\HtmlSanitizer;
 
 $html = new HtmlSanitizer();
 $html->sanitize('<div><p>Taken by <b>Jane Smith</b>.</p><script>…</script></div>'); // "<p>Taken by <b>Jane Smith</b>.</p>"
@@ -564,7 +541,7 @@ $canvas = Canvas::forContent("$manifestId/canvas/301", $stream)
 }]
 ```
 
-The page goes in the Canvas's `annotations`. Nothing serves it at its own URL, so it is always embedded, whatever `embedAnnotations` says (see [7.3](#73-attaching-annotations-embedded-or-referenced)). If you pass your own `pageId:` and serve the page there, it follows `embedAnnotations` instead. For full control, build the `Annotation` yourself and add it with `addSupplement()`. With `ManifestMapper`, `MappingConfig::transcripts()` does this from a field (see 5.1).
+The page goes in the Canvas's `annotations`. Nothing serves it at its own URL, so it is always embedded, whatever `embedAnnotations` says (see [7.3](#73-attaching-annotations-embedded-or-referenced)). If you pass your own `pageId:` and serve the page there, it follows `embedAnnotations` instead. For full control, build the `Annotation` yourself and add it with `addSupplement()`.
 
 ### 4.9 Chapters for audio and video
 
@@ -613,225 +590,22 @@ Because the numbers follow the order you add chapters, adding a chapter in the m
 
 ---
 
-## 5. Mapping Drupal entities
+## 5. Integrating with your CMS or framework
 
-Instead of building by hand, `ManifestMapper` turns a **Drupal-normalised entity array** (`$entity->toArray()`, or decoded REST JSON) into a Manifest, according to a `MappingConfig`. **The library ships no field mapping of its own.** You describe your content model, and anything unusual is handled with a callable.
+`pcw/iiif-presentation` deliberately avoids CMS- or ORM-specific field mappers. Instead, write a small adapter in your own application that reads your database records or CMS entities and builds `Manifest`, `Collection`, `Canvas`, and `Annotation` objects using the fluent APIs shown in sections 4, 6, and 7.
 
-### 5.1 Describe your fields
-
-```php
-use Pcw\Iiif\Presentation\Mapping\MappingConfig;
-
-$config = MappingConfig::create()
-    // label: one field (value goes to the default language), or one field per language
-    ->defaultLanguage('en')
-    ->label('title')
-    ->summary('body', html: true)
-
-    // metadata: a plain field, a field per language, or a taxonomy reference
-    ->metadata('field_creator', label: ['en' => 'Creator'])
-    ->metadata(['en' => 'field_notes_en', 'cy' => 'field_notes_cy'], label: ['en' => 'Notes', 'cy' => 'Nodiadau'])
-    ->termMetadata('field_tags', label: ['en' => 'Tags'])
-
-    // rights and attribution
-    ->requiredStatement(label: ['en' => 'Attribution'], value: 'field_credit')
-
-    // date and place
-    ->navDate('field_date')                       // ISO 8601 date or date-time
-    ->navPlace('field_location')                  // a Drupal geofield (lat/lon)
-
-    // links
-    ->homepage(fn (array $e) => ['https://example.org/node/' . $e['nid'][0]['value']])
-    ->seeAlso(fn (array $e) => [
-        ['id' => 'https://example.org/api/node/' . $e['nid'][0]['value'], 'format' => 'application/json'],
-        ['id' => $e['field_link'][0]['uri'] ?? null, 'format' => 'text/html', 'language' => 'en'],   // skipped if empty
-    ])
-
-    // media: each reference becomes a Canvas, in this order
-    ->canvases('field_images')
-    ->canvases('field_audio')
-    ->canvases('field_video')
-    ->documents('field_documents', paintWhenAlone: true)   // always a rendering; also a Canvas if there's no other media
-
-    // WebVTT transcripts for the recording in field_video (a Choice when there are several; see 4.8)
-    ->transcripts('field_transcript', for: 'field_video', downloads: true)
-
-    // cover image for audio/video (see 4.4 and 4.5)
-    ->coverImage('field_cover')
-
-    // Content Search service (off by default, see 8.1)
-    ->search(false);
-```
-
-**Text field specs.** For labels, summaries, metadata values and attribution, you can pass:
-
-| Spec | Meaning |
-|---|---|
-| `'field_x'` | One field. The value goes to `defaultLanguage()`, or `none` if no default is set. |
-| `['en' => 'field_x_en', 'cy' => 'field_x_cy']` | One field per language. |
-| `fn (array $entity): mixed` | Anything custom. Return a string, a `LanguageMap`, a `NavDate`, etc., or `null` to skip. |
+Use `Pcw\Iiif\Presentation\Value\HtmlSanitizer` to clean CMS-authored HTML fields against the IIIF Presentation 3.0 HTML allowlist:
 
 ```php
-use Pcw\Iiif\Presentation\Value\NavDate;
+use Pcw\Iiif\Presentation\Value\HtmlSanitizer;
+use Pcw\Iiif\Presentation\Value\LanguageMap;
 
-// Example: a date field stored as "YYYYMMDD" with an era prefix, which the built-in parser doesn't know.
-// $config from above.
-$config->navDate(function (array $e): ?NavDate {
-    $raw = $e['field_date'][0]['value'] ?? null;
-    return ($raw && strlen($raw) === 8)
-        ? NavDate::fromDate((int) substr($raw, 0, 4), (int) substr($raw, 4, 2), (int) substr($raw, 6, 2))
-        : null;
-});
+$sanitizer = new HtmlSanitizer();
+$summary = LanguageMap::from(['en' => $cmsHtml])
+    ->map(fn (string $v): string => $sanitizer->sanitize($v));
 ```
 
-**Entity translations.** If your site uses Drupal's translation system instead of a field per language, pass every translation and use single-field specs. Each value is placed under its translation's langcode:
-
-```php
-// $mapper from 5.3; $node is a Drupal node.
-$manifest = $mapper->mapTranslations([
-    'en' => $node->getTranslation('en')->toArray(),
-    'cy' => $node->getTranslation('cy')->toArray(),
-]);
-```
-
-Some fields aren't translated: a creator's name, a date, a credit line. Read from every translation, the same text would be written under both `en` and `cy`. Mark them `translatable: false` and they are read once, from the primary translation, and written as language-neutral (`none`):
-
-```php
-// $config from above.
-$config
-    ->metadata('field_creator', label: ['en' => 'Creator', 'cy' => 'Crëwr'], translatable: false)
-    ->requiredStatement(label: ['en' => 'Attribution', 'cy' => 'Priodoliad'], value: 'field_credit', translatable: false);
-//   "value": { "none": ["Jane Jones"] }
-```
-
-To put an untranslated value under one language instead, give it as `['en' => 'field_credit']`.
-
-A credit line may be plain text or HTML. Plain text is written as it is, and text with markup is sanitised. When a `RightsResolver` adds an HTML licence to a plain credit, the joined value is written as HTML (`<span>…</span>`), so viewers show the link instead of its tags.
-
-`MappingConfig::fromArray()` accepts keys named after the fluent methods. Use a list for repeated settings and named argument maps for options with several arguments. For example, `['label' => 'title', 'summary' => ['field' => 'body', 'html' => true], 'canvases' => ['field_images', 'field_video']]`. Add callbacks with the fluent methods in PHP.
-
-### 5.2 Implement the resolvers
-
-The mapper calls your resolvers for anything that needs a lookup.
-
-```php
-use Drupal\media\Entity\Media;
-use Drupal\taxonomy\Entity\Term;
-use Pcw\Iiif\Presentation\Mapping\Resolver\{MediaResolver, MediaResult, TermResolver, RightsResolver, RightsResult, MapRightsResolver};
-use Pcw\Iiif\Presentation\Model\Content\Image;
-use Pcw\Iiif\Presentation\Value\{LanguageMap, Rights};
-
-final class MyMediaResolver implements MediaResolver
-{
-    /** Called once per media reference in the fields given to canvases(), documents() and coverImage(). */
-    public function resolve(string $field, array $reference): ?MediaResult
-    {
-        $media = Media::load($reference['target_id']);
-        $item  = $media?->get('field_media_image')->first();
-        if (!$item?->entity) {
-            return null;                                   // skip this reference
-        }
-        return MediaResult::create(
-            key: $item->entity->id(),                      // → …/canvas/{key}; use something stable
-            content: Image::create($item->entity->createFileUrl(false), format: $item->entity->getMimeType(),
-                width: (int) $item->width, height: (int) $item->height),
-            thumbnail: null,                               // optional Image (for video, also the fallback poster)
-        );
-    }
-}
-
-final class MyTermResolver implements TermResolver
-{
-    public function label(array $reference): ?LanguageMap
-    {
-        $term = Term::load($reference['target_id']);
-        return $term ? LanguageMap::from(['en' => $term->getName()]) : null;
-    }
-}
-
-// Simple case: a code field looked up in a table you supply.
-$rights = MapRightsResolver::fromField('field_licence', [
-    'cc-by'   => RightsResult::uri(Rights::uri('http://creativecommons.org/licenses/by/4.0/')),
-    'in-copy' => RightsResult::uri(Rights::uri('http://rightsstatements.org/vocab/InC/1.0/')),
-    'house'   => RightsResult::statement(LanguageMap::from(['en' => '<a href="https://example.org/licence">Example Museum licence</a>'])),
-]);
-
-// Anything more involved: implement the interface.
-final class MyRightsResolver implements RightsResolver
-{
-    public function resolve(array $entity): RightsResult
-    {
-        return match ($entity['field_licence'][0]['value'] ?? null) {
-            'cc-by'   => RightsResult::uri(Rights::uri('http://creativecommons.org/licenses/by/4.0/')),
-            'in-copy' => RightsResult::uri(Rights::uri('http://rightsstatements.org/vocab/InC/1.0/')),
-            // Licences without a CC / RightsStatements.org URI become a statement,
-            // which is added to the requiredStatement value.
-            'house'   => RightsResult::statement(LanguageMap::from(['en' => '<a href="https://example.org/licence">Example Museum licence</a>'])),
-            default   => RightsResult::none(),
-        };
-    }
-}
-```
-
-### 5.3 Map an entity
-
-```php
-use Pcw\Iiif\Presentation\Mapping\{ManifestMapper, TemplateIdStrategy};
-use Pcw\Iiif\Presentation\Serializer\V3\Serializer;
-
-// $config from 5.1, the resolvers from 5.2; $node is a Drupal node.
-$mapper = new ManifestMapper(
-    ids: new TemplateIdStrategy('https://example.org/iiif'),
-    config: $config,
-    media: new MyMediaResolver(),
-    terms: new MyTermResolver(),      // optional, only needed for termMetadata()
-    rights: new MyRightsResolver(),   // optional
-);
-
-$manifest = $mapper->map($node->toArray());
-$json = (new Serializer())->serialize($manifest);
-```
-
-What the mapper does with media:
-- **Canvases:** each reference in a `canvases()` field becomes a Canvas, in config order and then reference order. The Canvas ID uses `MediaResult::$key`.
-- **Audio:** the sized `coverImage()` becomes the audio Canvas’s `accompanyingCanvas`, plus its `placeholderCanvas` if `coverImageAsPlaceholder(true)` is set.
-- **Video:** the sized `coverImage()` becomes the video Canvas’s `placeholderCanvas`. Without a sized cover, a sized `MediaResult` thumbnail is used.
-- **Thumbnails:** the cover, or else the first canvas's thumbnail, becomes the manifest `thumbnail` if there isn't one already.
-- **Transcripts:** each `transcripts()` reference is resolved by your `MediaResolver`, which returns a `Text` (e.g. `Text::create($url, 'text/vtt')->setLabel(…)`). The files go on the first audio or video Canvas from the `for:` field, as one `Choice` when there are several. A file without a language takes the reference's `langcode` (or the `languageKey:` you name). With no recording to put them on, they are skipped and `issues()` has a `mapping-transcript` warning.
-- **Documents:** each `documents()` reference becomes a `rendering`. With `paintWhenAlone: true`, it also becomes a Canvas when the entity has no other media. For a PDF, pass `width` and `height` to `MediaResult::create()` or provide a sized thumbnail.
-
-**Incomplete media.** If your `MediaResolver` builds content with `fromNullable()` and a value is missing, the resulting `IncompleteResourceException` stops the mapping by default. To leave that media out and carry on, record it instead:
-
-```php
-use Pcw\Iiif\Presentation\Mapping\IncompleteMedia;
-
-// $config and $mapper from above; $data is an entity array; $logger is any PSR-3 logger.
-$config->incompleteMedia(IncompleteMedia::Skip);
-
-$manifest = $mapper->map($data);
-foreach ($mapper->issues() as $issue) {
-    $logger->warning($issue->message);   // "field_video[0]: Video https://… is missing: width, height, duration (skipped)"
-}
-```
-
-If skipping leaves the manifest with no canvases at all, it isn't valid. `map()` then throws `MappingException`, so you never publish an empty manifest by accident.
-
-The mapper returns an ordinary `Manifest`, so you can keep adjusting it before serialising.
-
-### 5.4 Entities whose manifest lives elsewhere
-
-If some entities point at an existing external manifest, name that field and the mapper won't build one:
-
-```php
-// $config and $mapper from 5.3; $data is an entity array.
-$config->externalManifest('field_iiif_manifest');
-
-if ($mapper->hasExternalManifest($data)) {
-    $uri = $mapper->externalManifestUri($data);   // link to it, or publish annotations about it (7.6)
-} else {
-    $manifest = $mapper->map($data);              // map() throws ExternalManifestException for such entities
-}
-```
+See [INTEGRATION.md](INTEGRATION.md) for a complete adapter example, Laravel/Symfony/Drupal controller wiring, and handling incoming annotation/structures JSON.
 
 ---
 
@@ -855,39 +629,6 @@ $collection = Collection::create('https://example.org/iiif/collection/5', Langua
 ```
 
 Use `ManifestReference::create($id, $label, type: 'Collection')` for a sub-collection.
-
-To build a collection from entities:
-
-```php
-use Drupal\node\Entity\Node;
-use Pcw\Iiif\Presentation\Mapping\{CollectionMapper, MappingConfig};
-
-// $ids from 2.1, $manifestMapper from 5.3, MyMediaResolver from 5.2; $collectionNode is a Drupal node.
-$mapper = new CollectionMapper(
-    ids: $ids,
-    config: MappingConfig::create()
-        ->label('title')
-        ->summary('body', html: true)
-        ->thumbnail('field_image')
-        ->members('field_items'),     // the reference field listing members, which sets the order
-    members: $manifestMapper,         // used for each member's id, label, thumbnail and external manifest URI
-    media: new MyMediaResolver(),     // for the collection's own thumbnail
-);
-
-// The library does no I/O, so load the referenced entities yourself:
-$memberNids   = array_column($collectionNode->get('field_items')->getValue(), 'target_id');
-$memberArrays = array_map(fn ($n) => $n->toArray(), Node::loadMultiple($memberNids));
-
-$collection = $mapper->map($collectionNode->toArray(), members: $memberArrays);
-
-// With translations (langcode => entity array for both the collection and each member):
-// $collection = $mapper->mapTranslations(
-//     ['en' => $enCollection, 'cy' => $cyCollection],
-//     [['en' => $enMember, 'cy' => $cyMember]],
-// );
-```
-
-The mapper matches the supplied entities to the IDs from `members()`. It includes the supplied members in field order and skips references with no supplied entity. Without `members()`, it follows the supplied iterable's order. Use `mapTranslations()` when the collection or its members are stored as per-language entity translations.
 
 ---
 
@@ -1063,106 +804,9 @@ $serializer->serialize($manifest);   // each page as it says; embedAnnotations n
 
 `addTranscript()` makes its own page embedded (see 4.8). An AnnotationPage is always written with `items`, `[]` when it has none, as the specification requires.
 
-### 7.4 Annotations from entities
+### 7.4 Saving and reading annotations in your application
 
-If annotations are stored as entities (e.g. an annotation content type), `AnnotationMapper` maps them using `AnnotationMappingConfig`. Each method takes a field name, or a closure that is given the entity array.
-
-```php
-use Pcw\Iiif\Presentation\Mapping\{AnnotationMapper, AnnotationMappingConfig, FieldReader};
-
-// $ids from 2.1 and $manifest from 5.3; $annotationNode is a Drupal node and $records a list of entity arrays.
-$annotationConfig = AnnotationMappingConfig::create()
-    ->item('field_item')                              // entity reference to the annotated item → {item} in IDs
-    ->motivation('field_motivation')                  // e.g. "commenting"; or ->defaultMotivation(Motivation::Commenting)
-    ->targetCanvas('field_canvas_key')                // the canvas key; leave empty for the whole item.
-                                                      // A reference to a file? Name its property: 'field_canvas_key.target_id'
-    ->targetUri('field_target_uri')                   // or a canvas URI in an external manifest…
-    ->targetManifest('field_target_manifest')         // external manifest URI, as partOf or as the whole target
-    ->selector('field_selector')                      // a fragment, SVG or a point ("x,y", "x,y,t" or ",,t")
-    ->label(['en' => 'field_label_en', 'cy' => 'field_label_cy'])            // the annotation's label (a note's title)
-    ->body(['en' => 'field_body_en', 'cy' => 'field_body_cy'], format: 'text/plain')   // one TextualBody per value; or one field: ->body('body')
-    ->textChoice()                                    // text in several languages as one Choice, so viewers show one (cookbook recipe 0346)
-    ->generator('field_generator')                    // the AI model that wrote the text; or one per language: ['en' => …, 'cy' => …]
-    ->resources('field_resource')                     // link items (uri + title, the title being label.none): identified entities, or a link;
-                                                      // a plain URI field: ->resources('field_resource', title: false)
-    ->resourceGenerator('field_resource_generator')   // the AI model per resource, lined up with resources()
-    ->resourceManifest('field_resource_manifest')     // for a link to another site's canvas: its manifest, written as partOf
-    ->resourceLabel(['en' => 'field_resource_title_en', 'cy' => 'field_resource_title_cy'])   // names per language, lined up too
-    ->creator(fn (array $e) => 'https://example.org/users/' . FieldReader::string($e, 'uid'), name: 'author_display_name')
-    ->created('created')->modified('changed')         // timestamps or date strings; modified is left out when equal
-    ->status('moderation_state', ['pending' => 'Draft', 'rejected' => 'Rejected']);   // written as schema:creativeWorkStatus; unmapped states are left out
-
-$mapper = new AnnotationMapper(ids: $ids, config: $annotationConfig);
-
-$annotation = $mapper->map($annotationNode->toArray());
-
-// Many at once, grouped into one page per canvas:
-foreach ($mapper->mapPages($records, groupBy: AnnotationMapper::GROUP_BY_CANVAS) as $canvasId => $page) {
-    $manifest->canvas($canvasId)?->addAnnotationPage($page);
-}
-
-// Or one page per item, e.g. for an endpoint that returns all of an item's annotations:
-$pages = $mapper->mapPages($records, groupBy: AnnotationMapper::GROUP_BY_ITEM);   // keyed by item ID
-```
-
-**Fields with several values per item.** A spec can name one property of a field's items, as `'field.property'`. That reads a reference (`'field_canvas_key.target_id'`), or one part of a compound field. Keeping a resource's URI, names and AI model in one compound field means they can't get out of step, as separate multi-value fields can when Drupal drops an empty value:
-
-```php
-->resources('field_resource.uri', title: false)
-->resourceLabel(['en' => 'field_resource.title_en', 'cy' => 'field_resource.title_cy'])
-->resourceGenerator('field_resource.generator')
-->resourceManifest('field_resource.manifest')
-// field_resource: [['uri' => 'http://www.wikidata.org/entity/Q10690', 'title_en' => 'Cardiff', 'title_cy' => 'Caerdydd', 'generator' => '', 'manifest' => '']]
-```
-
-`AnnotationParser` writes the same specs back, so the parsed fields are ready for `$node->set()`.
-
-**One motivation per annotation decides which fields are used.** By default, commenting uses the label and one text per language. Supplementing uses one text per language, and tagging uses one tag per language (several tags are several annotations), optionally with the one entity it stands for. Identifying uses one or more resources. Highlighting uses optional text, and linking uses exactly one resource. Other motivations may use everything. Values in fields a motivation doesn't use are left out of the annotation. `check()` reports them as warnings, and reports missing or extra values as errors, so a site can refuse to save them:
-
-```php
-foreach ($mapper->check($entity) as $violation) {
-    echo $violation->path, ': ', $violation->message, "\n";   // e.g. "field_resource: Tagging annotations do not use a resource, so this is left out"
-}
-
-// A site with different rules can change them:
-$annotationConfig->rule(Motivation::Linking, label: AnnotationMappingConfig::UNUSED, body: AnnotationMappingConfig::OPTIONAL_ONE, resources: AnnotationMappingConfig::REQUIRED_ONE);
-```
-
-A resource URI with a media fragment (`…/canvas/m88#t=312,348`) becomes a `source` plus a `FragmentSelector`. If it is one of your own canvases, the source is written as `{id, type: Canvas, partOf}`.
-
-#### Saving annotations from an editor
-
-`AnnotationParser` turns annotation JSON into field values for the same config. The caller saves the result. Every configured writable field is returned, with empty ones as `[]`, so saving replaces the previous values. Unsupported shapes and values with no field throw `InvalidResourceException`. `id`, `creator`, `created`, `modified` and `schema:creativeWorkStatus` are accepted and discarded because the site sets them.
-
-```php
-use Pcw\Iiif\Presentation\Mapping\AnnotationParser;
-
-$fields = (new AnnotationParser($ids, $annotationConfig))->parse($requestBody, item: $itemFromRoute, manifest: $manifest);
-// ['field_item' => [['target_id' => 42]], 'field_motivation' => [['value' => 'commenting']], 'field_canvas_key' => [['value' => '1017']], …]
-
-$violations = $mapper->check($fields);   // then save the fields if there are none
-```
-
-The optional `manifest` argument accepts a library `Manifest` or a list of canvas IDs from the item's manifest. With either, the parser rejects canvas targets outside that set. A `Manifest` also identifies and validates the whole-manifest target. Pass the item key separately when the target URI is external. Closures can read site-managed values such as the creator's display name. The mapper writes the creator as a `Person` with its URI and the configured display name, when available.
-
-#### Importing RAMP suggestions
-
-Add storage for the annotation-wide generator, the plain language-neutral classification, the main text's explicit purpose, and the linked resource's media type. A linked `Text` becomes a `SpecificResource` with a `Text` source when its media type is stored. For ordinary unlabelled text, map a `none` body field alongside any language-specific ones.
-
-```php
-use Pcw\Iiif\Presentation\Annotation\Motivation;
-
-$annotationConfig
-    ->annotationGenerator('field_annotation_generator')
-    ->classification('field_classification')
-    ->bodyPurpose('field_body_purpose')
-    ->resourceFormat('field_resource_format')
-    ->body(['en' => 'field_body_en', 'cy' => 'field_body_cy', 'none' => 'field_body'])
-    ->rule(Motivation::Tagging, AnnotationMappingConfig::OPTIONAL_ONE, AnnotationMappingConfig::REQUIRED_ONE, AnnotationMappingConfig::OPTIONAL_ONE)
-    ->rule(Motivation::Linking, AnnotationMappingConfig::OPTIONAL_ONE, AnnotationMappingConfig::OPTIONAL_ONE, AnnotationMappingConfig::REQUIRED_ONE);
-```
-
-These rules allow the optional annotation labels found in the RAMP samples. Configure `label()` and `resourceLabel()` for the languages those samples use. With a compound resource field, map the media type alongside the URI using `resourceFormat('field_resource.format')`.
+To accept annotations from an editor (such as Lychee or Mirador) and persist them in your own database, parse the incoming JSON with `PresentationParser::parseAnnotation($json, strict: true)` and extract its typed targets, selectors, motivations, and bodies. See [INTEGRATION.md](INTEGRATION.md#4-accepting-incoming-iiif-json) for a full example.
 
 ### 7.5 Raw JSON annotations
 
@@ -1451,46 +1095,6 @@ Type-specific helpers (`parseManifest()`, `parseCollection()`, `parseRange()`, `
 
 > **Choosing between `PresentationParser` and `PresentationInput`:** use `PresentationParser` for full IIIF 3.0 documents (manifests, collections, canvases, annotations, services, `navPlace`, selectors) where extension properties and HTML should be preserved. Use `PresentationInput` (below) at untrusted editor/API boundaries where you want a strict property allowlist, plain-text HTML stripping, and non-throwing `InputResult` reporting.
 
----
-
-## 11. Serving it from Drupal
-
-This is an example controller for a Drupal site using `ManifestMapper`.
-
-The library contains no Drupal code. A custom module would typically wire the mapper up as a service and expose routes such as:
-
-```php
-use Drupal\Core\Cache\{CacheableResponse, CacheableResponseInterface};
-use Drupal\Core\Controller\ControllerBase;
-use Drupal\Core\Routing\TrustedRedirectResponse;
-use Drupal\node\NodeInterface;
-use Pcw\Iiif\Presentation\Mapping\ManifestMapper;
-use Pcw\Iiif\Presentation\Serializer\V3\Serializer;
-
-final class IiifController extends ControllerBase
-{
-    public function __construct(
-        private readonly ManifestMapper $mapper,
-        private readonly Serializer $serializer,
-    ) {}
-
-    public function manifest(NodeInterface $node): CacheableResponseInterface
-    {
-        $data = $node->toArray();
-        if ($this->mapper->hasExternalManifest($data)) {
-            return new TrustedRedirectResponse($this->mapper->externalManifestUri($data));
-        }
-
-        $response = new CacheableResponse($this->serializer->serialize($this->mapper->map($data)), 200, [
-            'Content-Type' => 'application/ld+json;profile="http://iiif.io/api/presentation/3/context.json"',
-            'Access-Control-Allow-Origin' => '*',
-        ]);
-        $response->addCacheableDependency($node);   // also add the media and terms used
-        return $response;
-    }
-}
-```
-
 ## Accepting untrusted collection and structures JSON
 
 Use `Pcw\Iiif\Presentation\Input\PresentationInput` at the input boundary. It accepts JSON strings, decoded associative arrays, or decoded `stdClass` objects. It validates shapes before constructing models, removes markup from text, checks HTTP(S) URLs, and runs the existing model validator.
@@ -1539,7 +1143,7 @@ Shape validation stops at the first malformed field. Model validation can return
 
 ### Text policy and rendering
 
-The ingestion API uses a deliberately plain-text policy for **all** accepted language-map values, including summaries, metadata and required statements. It decodes HTML entities, strips tags, removes remaining angle brackets and control characters, and reports changed values. Formatting and links are lost; text inside removed elements may remain as inert text. Values empty after cleaning are rejected. Excessively nested entity encoding is rejected. This policy does not affect existing builders, AnnotationParser or Serializer.
+The ingestion API uses a deliberately plain-text policy for **all** accepted language-map values, including summaries, metadata and required statements. It decodes HTML entities, strips tags, removes remaining angle brackets and control characters, and reports changed values. Formatting and links are lost; text inside removed elements may remain as inert text. Values empty after cleaning are rejected. Excessively nested entity encoding is rejected. This policy does not affect existing builders, `PresentationParser`, or `Serializer`.
 
 IIIF allows consumers to remove all HTML tags: see the [Presentation 3 HTML rules](https://iiif.io/api/presentation/3.0/#html-markup-in-property-values). If preserving rich HTML is required, this plain-text profile is not suitable.
 

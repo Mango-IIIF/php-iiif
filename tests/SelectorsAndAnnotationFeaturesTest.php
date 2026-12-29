@@ -8,31 +8,14 @@ use Pcw\Iiif\Presentation\Annotation\Body\TextualBody;
 use Pcw\Iiif\Presentation\Annotation\Motivation;
 use Pcw\Iiif\Presentation\Annotation\Selector\CssSelector;
 use Pcw\Iiif\Presentation\Annotation\Selector\FragmentSelector;
-use Pcw\Iiif\Presentation\Annotation\Selector\ImageApiSelector;
 use Pcw\Iiif\Presentation\Annotation\Selector\RangeSelector;
 use Pcw\Iiif\Presentation\Annotation\Selector\SvgSelector;
 use Pcw\Iiif\Presentation\Annotation\Selector\TextPositionSelector;
 use Pcw\Iiif\Presentation\Annotation\Selector\TextQuoteSelector;
 use Pcw\Iiif\Presentation\Annotation\Target\SpecificResource;
-use Pcw\Iiif\Presentation\Exception\IncompleteResourceException;
 use Pcw\Iiif\Presentation\Exception\InvalidArgumentException;
-use Pcw\Iiif\Presentation\Exception\InvalidResourceException;
 use Pcw\Iiif\Presentation\Input\PresentationInput;
-use Pcw\Iiif\Presentation\Mapping\AnnotationMapper;
-use Pcw\Iiif\Presentation\Mapping\AnnotationMappingConfig;
-use Pcw\Iiif\Presentation\Mapping\AnnotationParser;
-use Pcw\Iiif\Presentation\Mapping\IncompleteMedia;
-use Pcw\Iiif\Presentation\Mapping\ManifestMapper;
-use Pcw\Iiif\Presentation\Mapping\MappingConfig;
-use Pcw\Iiif\Presentation\Mapping\Resolver\MediaResolver;
-use Pcw\Iiif\Presentation\Mapping\Resolver\MediaResult;
-use Pcw\Iiif\Presentation\Mapping\ResourceMapping;
-use Pcw\Iiif\Presentation\Mapping\TemplateIdStrategy;
 use Pcw\Iiif\Presentation\Model\Annotation;
-use Pcw\Iiif\Presentation\Model\Canvas;
-use Pcw\Iiif\Presentation\Model\CanvasSegment;
-use Pcw\Iiif\Presentation\Model\Content\Image;
-use Pcw\Iiif\Presentation\Model\Manifest;
 use Pcw\Iiif\Presentation\Parser\PresentationParser;
 use Pcw\Iiif\Presentation\Serializer\V3\Serializer;
 use Pcw\Iiif\Presentation\Validation\Validator;
@@ -46,12 +29,10 @@ final class SelectorsAndAnnotationFeaturesTest extends TestCase
         $time = FragmentSelector::time(12.5, 25.0);
         $chained = $svg->withRefinedBy($time);
 
-        // Original selector remains immutable
         self::assertNull($svg->getRefinedBy());
         self::assertSame($time, $chained->getRefinedBy());
         self::assertNull($chained->withRefinedBy(null)->getRefinedBy());
 
-        // Refined FragmentSelector cannot collapse to a bare URI fragment
         $refinedFragment = FragmentSelector::xywh(0, 0, 100, 100)->withRefinedBy($time);
         self::assertNull($refinedFragment->toFragment());
         self::assertSame('xywh=0,0,100,100', FragmentSelector::xywh(0, 0, 100, 100)->toFragment());
@@ -136,7 +117,6 @@ final class SelectorsAndAnnotationFeaturesTest extends TestCase
         self::assertSame(['https://source-a.example.org/anno/3', 'https://source-b.example.org/anno/3'], $annotation->getVia());
         self::assertSame('Plain string body value', $annotation->getBodyValue());
 
-        // bodyValue satisfies the annotation-body requirement without needing a TextualBody object
         $validator = new Validator();
         self::assertSame([], $validator->validate($annotation));
 
@@ -149,13 +129,11 @@ final class SelectorsAndAnnotationFeaturesTest extends TestCase
         $parsed = (new PresentationParser())->parseAnnotation($serializer->serialize($annotation), strict: true);
         self::assertSame($data, $serializer->normalize($parsed));
 
-        // Single via serializes as string; clearVia removes it
         $annotation->setVia('https://single.example.org/anno/3');
         self::assertSame('https://single.example.org/anno/3', $serializer->normalize($annotation)['via']);
         $annotation->clearVia();
         self::assertArrayNotHasKey('via', $serializer->normalize($annotation));
 
-        // Invalid canonical and via URIs fail validation
         $bad = Annotation::create('https://example.org/anno/4', Motivation::Commenting)
             ->setCanonical('not-a-uri')
             ->addVia('ftp://example.org/source')
@@ -166,70 +144,10 @@ final class SelectorsAndAnnotationFeaturesTest extends TestCase
         self::assertContains('annotation-via-uri', $rules);
     }
 
-    public function testAnnotationParserAndMapperSupportImageApiSelectorAndCanvasSegment(): void
+    public function testPresentationInputIsStatelessAndReentrant(): void
     {
-        $ids = new TemplateIdStrategy('https://example.org/iiif');
-        $config = AnnotationMappingConfig::create()
-            ->item('field_item')
-            ->key('uuid')
-            ->motivation('field_motivation')
-            ->targetCanvas('field_canvas')
-            ->selector('field_selector_value', 'field_selector_type')
-            ->body(['en' => 'field_body_en']);
-
-        $parser = new AnnotationParser($ids, $config);
-        $mapper = new AnnotationMapper($ids, $config);
-        $manifest = Manifest::create('https://example.org/iiif/manifest/42', ['en' => ['Test']])
-            ->addItem(Canvas::forContent('https://example.org/iiif/manifest/42/canvas/c1', Image::create('https://example.org/img.jpg', 'image/jpeg', 1000, 800)));
-
-        // ImageApiSelector round-trip through AnnotationParser -> AnnotationMapper
-        $fields = $parser->parse([
-            'id' => 'https://example.org/iiif/manifest/42/annotation/a1',
-            'type' => 'Annotation',
-            'motivation' => 'commenting',
-            'body' => [['type' => 'TextualBody', 'value' => 'Rotated detail', 'language' => 'en', 'format' => 'text/plain']],
-            'target' => [
-                'type' => 'SpecificResource',
-                'source' => ['id' => 'https://example.org/iiif/manifest/42/canvas/c1', 'type' => 'Canvas'],
-                'selector' => ['type' => 'ImageApiSelector', 'region' => '100,200,300,400', 'rotation' => '90'],
-            ],
-        ], 42, $manifest);
-
-        self::assertSame([['value' => 'image-api']], $fields['field_selector_type']);
-        self::assertSame([['value' => '{"region":"100,200,300,400","rotation":"90"}']], $fields['field_selector_value']);
-
-        $fields['uuid'] = [['value' => 'a1']];
-        $mapped = $mapper->map($fields);
-        $target = $mapped->getTargets()[0];
-        self::assertInstanceOf(SpecificResource::class, $target);
-        $selector = $target->getSelectors()[0];
-        self::assertInstanceOf(ImageApiSelector::class, $selector);
-        self::assertSame('100,200,300,400', $selector->getRegion());
-        self::assertSame('90', $selector->getRotation());
-
-        // CanvasSegment target object ({id: "...#t=10,25", type: "Canvas"})
-        $segment = CanvasSegment::create('https://example.org/iiif/manifest/42/canvas/c1', 10.0, 25.0);
-        $segmentFields = $parser->parse([
-            'id' => 'https://example.org/iiif/manifest/42/annotation/a2',
-            'type' => 'Annotation',
-            'motivation' => 'commenting',
-            'body' => [['type' => 'TextualBody', 'value' => 'Clip note', 'language' => 'en', 'format' => 'text/plain']],
-            'target' => ['id' => $segment->getId(), 'type' => 'Canvas'],
-        ], 42, $manifest);
-
-        self::assertSame([['value' => 'c1']], $segmentFields['field_canvas']);
-        self::assertSame([['value' => 'fragment']], $segmentFields['field_selector_type']);
-        self::assertSame([['value' => 't=10,25']], $segmentFields['field_selector_value']);
-    }
-
-    public function testInputParserAndResourceMappingAreStatelessAndReentrant(): void
-    {
-        // Compile-time guarantee: no mutable per-call properties on these classes
         self::assertTrue((new \ReflectionClass(PresentationInput::class))->isReadOnly());
-        self::assertTrue((new \ReflectionClass(AnnotationParser::class))->isReadOnly());
-        self::assertTrue((new \ReflectionClass(ResourceMapping::class))->isReadOnly());
 
-        // PresentationInput: failing call followed by clean call does not leak violations
         $input = new PresentationInput();
         $bad = $input->collection(['type' => 'Collection', 'id' => 'not-a-uri']);
         self::assertFalse($bad->isValid());
@@ -243,61 +161,5 @@ final class SelectorsAndAnnotationFeaturesTest extends TestCase
         ]);
         self::assertTrue($good->isValid());
         self::assertSame([], $good->violations);
-
-        // AnnotationParser: failing call followed by clean call does not leak problems
-        $ids = new TemplateIdStrategy('https://example.org/iiif');
-        $config = AnnotationMappingConfig::create()
-            ->item('field_item')
-            ->motivation('field_motivation')
-            ->targetCanvas('field_canvas')
-            ->body(['en' => 'field_body_en']);
-        $parser = new AnnotationParser($ids, $config);
-
-        try {
-            $parser->parse(['type' => 'Annotation', 'motivation' => 'commenting', 'target' => 'https://other.org/bad', 'extra' => 1]);
-            self::fail('Expected InvalidResourceException');
-        } catch (InvalidResourceException $e) {
-            self::assertNotEmpty($e->violations());
-        }
-
-        $okFields = $parser->parse([
-            'type' => 'Annotation',
-            'motivation' => 'commenting',
-            'body' => [['type' => 'TextualBody', 'value' => 'Valid', 'language' => 'en', 'format' => 'text/plain']],
-            'target' => 'https://example.org/iiif/manifest/1/canvas/c1',
-        ]);
-        self::assertSame([['value' => 'Valid']], $okFields['field_body_en']);
-
-        // ManifestMapper using stateless ResourceMapping: warning call followed by clean call clears issues
-        $media = new class implements MediaResolver {
-            public function resolve(string $field, array $reference): ?MediaResult
-            {
-                if (($reference['target_id'] ?? null) === 'broken') {
-                    IncompleteResourceException::assertComplete('Image', 'https://example.org/broken.jpg', ['width' => null]);
-                }
-
-                return MediaResult::create('ok', Image::create('https://example.org/ok.jpg', 'image/jpeg', 800, 600));
-            }
-        };
-        $mapConfig = MappingConfig::create()
-            ->defaultLanguage('en')
-            ->label('title')
-            ->canvases('media')
-            ->incompleteMedia(IncompleteMedia::Skip);
-        $mapper = new ManifestMapper($ids, $mapConfig, $media);
-
-        $mapper->map([
-            'nid' => [['value' => 1]],
-            'title' => [['value' => 'With warning']],
-            'media' => [['target_id' => 'broken'], ['target_id' => 'ok']],
-        ]);
-        self::assertCount(1, $mapper->issues());
-
-        $mapper->map([
-            'nid' => [['value' => 2]],
-            'title' => [['value' => 'Clean']],
-            'media' => [['target_id' => 'ok']],
-        ]);
-        self::assertSame([], $mapper->issues());
     }
 }

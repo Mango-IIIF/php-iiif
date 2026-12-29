@@ -6,7 +6,6 @@ namespace Pcw\Iiif\Presentation\Tests;
 
 use Pcw\Iiif\Presentation\Annotation\Body\TextualBody;
 use Pcw\Iiif\Presentation\Annotation\Motivation;
-use Pcw\Iiif\Presentation\Mapping\HtmlSanitizer;
 use Pcw\Iiif\Presentation\Model\Annotation;
 use Pcw\Iiif\Presentation\Model\Canvas;
 use Pcw\Iiif\Presentation\Model\Content\Image;
@@ -14,6 +13,7 @@ use Pcw\Iiif\Presentation\Model\Manifest;
 use Pcw\Iiif\Presentation\Serializer\ContextRegistry;
 use Pcw\Iiif\Presentation\Serializer\SerializationOptions;
 use Pcw\Iiif\Presentation\Serializer\V3\Serializer;
+use Pcw\Iiif\Presentation\Value\HtmlSanitizer;
 use Pcw\Iiif\Presentation\Value\NavPlace;
 use PHPUnit\Framework\TestCase;
 

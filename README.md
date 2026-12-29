@@ -7,7 +7,7 @@ Build valid [IIIF Presentation API 3.0](https://iiif.io/api/presentation/3.0/) m
 - Spec-compliant JSON: `@context` handling, language maps, empty values left out.
 - A validator with clear, located errors (`items[0].items[0].items[0].body: A Canvas painted with Video must have a duration`).
 - Strict JSON ingestion for collection listings and structures, with located validation errors and plain-text sanitization. See [USAGE.md](USAGE.md#accepting-untrusted-collection-and-structures-json) for the supported input profile.
-- No framework coupling. Optional config-driven mapping builds Manifests, Collections and Annotations from Drupal entity arrays using site-supplied resolvers.
+- Zero runtime dependencies and no framework/CMS coupling. See [INTEGRATION.md](INTEGRATION.md) for wiring it into Laravel, Symfony, Drupal, or custom PHP apps.
 
 > **Status: in development.** See the [usage guide](USAGE.md) for supported APIs and examples.
 
@@ -47,7 +47,8 @@ $manifest = $parser->parseManifest($json, strict: true);
 ## Documentation
 
 - [USAGE.md](USAGE.md): how to use the library, with examples
-- [API.md](API.md): every class and method
+- [INTEGRATION.md](INTEGRATION.md): integrating with Laravel, Symfony, Drupal, or custom applications
+- [API.md](API.md): every class, method, and validation rule
 
 ## Development
 
